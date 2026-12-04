@@ -10,8 +10,9 @@ import java.io.InputStream
 import java.io.OutputStream
 import javax.crypto.Cipher
 
-/** Metadata of a file about to be encrypted. */
+/** What the engine knows about a file before encrypting it. */
 data class EncryptMeta(
+  /** Set by the engine from the file itself; callers pass a placeholder. */
   val originalName: String,
   val plaintextSize: Long,
   val lockId: String,
@@ -186,7 +187,10 @@ class FileCrypto(private val masterKey: ByteArray) {
   companion object {
     const val VERSION = 1
     const val ENCRYPTED_SUFFIX = ".samadhi"
+    /** Staging file for encryption: becomes the container after verification. */
     const val TEMP_SUFFIX = ".samadhi.tmp"
+    /** Staging file for decryption: becomes the plaintext after verification. */
+    const val DECRYPT_TEMP_SUFFIX = ".samadhi.restoring"
     const val WRAPPED_DEK_BYTES = Crypto.NONCE_BYTES + Crypto.KEY_BYTES + Crypto.TAG_BYTES
     private const val FIXED_BYTES = 12
     private const val MAX_HEADER_BYTES = 16 * 1024
