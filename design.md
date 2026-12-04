@@ -80,7 +80,7 @@
                 │                                 │
 ┌───────────────▼─────────────────────────────────▼───────────────┐
 │ GuardService (前台服务)                                          │
-│  到期调度 · 开机重校准 · 改时间监听 · 断网看门狗 · 加解密作业      │
+│  开机重校准 · Shizuku 重连 · 改时间监听 · 断网看门狗 · 加解密作业    │
 └───────────────┬───────────────────────────────┬─────────────────┘
                 │ SAF (ContentResolver)          │ Shizuku UserService (AIDL)
 ┌───────────────▼───────────────┐  ┌──────────────▼───────────────┐
@@ -269,7 +269,7 @@ samādhi 自身、Shizuku 管理器、当前桌面、输入法、电话。系统
 
 ### 7.5 到期语义
 
-**到期自动解除**（若此时 Shizuku 在线）：这是"锁定指定时间"的字面含义。若 Shizuku 不在线，状态变为"已到期"，用户随时可以通过 Gate 手动解锁（需要 Shizuku）。
+**到期不会自动解除。** 挂起由系统一直保持，直到用户打开 samādhi、通过 Gate（密码 + 指纹）手动解锁；解锁时需要 Shizuku 在线。到期前 Gate 直接拒绝（§9.3），到期后卡片出现「解锁」按钮。
 
 ---
 
@@ -284,15 +284,18 @@ samādhi 自身、Shizuku 管理器、当前桌面、输入法、电话。系统
 ### 8.2 看门狗
 
 锁生效期间，`GuardService`：
+- 只要存在网络锁记录（生效中，或已到期但尚未解锁）就运行；
 - `ContentObserver` 监听 `Settings.Global` 的 `wifi_on` 与 `mobile_data`，变化即校准；
 - 每 60 秒兜底轮询 `WifiManager.isWifiEnabled` / `TelephonyManager.isDataEnabled`；
 - 发现任一被打开 → 立即再次关闭。
 
-用户手动重开到被再次关闭之间有约 1 秒窗口，属已知限制。到期后看门狗停止，恢复原状态。
+用户手动重开到被再次关闭之间有约 1 秒窗口，属已知限制。
+
+看门狗在锁记录被**手动解锁**之前一直运行，到期后也不停止：否则用户可以在到期后直接从快捷设置打开 Wi‑Fi，绕过 Gate。
 
 ### 8.3 到期语义
 
-同应用锁：到期自动恢复；Shizuku 不在线则等用户手动解锁。
+同应用锁：到期不自动恢复。网络保持断开，直到用户通过 Gate 手动解锁，然后恢复到加锁前记录的状态。
 
 ---
 
@@ -354,11 +357,10 @@ LockRecord(id, type: APP | FOLDER | NETWORK,
 
 | 职责 | 触发 |
 |------|------|
-| 到期调度 | 启动时算出最近的 `lockedUntil`，`postDelayed`；到期后对 APP/NETWORK 锁尝试自动解除 |
 | 开机重校准 | `BOOT_COMPLETED`、`MY_PACKAGE_REPLACED`、服务启动 |
 | Shizuku 重连 | `OnBinderReceivedListener` → 重新校准所有挂起与网络状态 |
 | 改时间监听 | `ACTION_TIME_CHANGED` → 重算锚点并记录事件 |
-| 断网看门狗 | 存在 ACTIVE 网络锁时（§8.2） |
+| 断网看门狗 | 存在网络锁（生效中或到期未解锁）且 Shizuku 在线时（§8.2） |
 | 加解密作业 | 串行执行，进度通过通知与 `StateFlow` 暴露 |
 | 目录复扫 | 每 6 小时 |
 
@@ -376,8 +378,8 @@ Setup（首次启动）
 
 Home（三个分区：应用 / 目录 / 网络）
   锁卡片：图标或名称 · 到期时间 · 倒计时 · 状态徽标（守护中 / 已到期 / Shizuku 离线）
-  到期前：无解锁按钮，仅显示倒计时与"延长"
-  到期后：「解锁」按钮 → Gate
+  所有类型：到期前无解锁按钮，仅显示倒计时与"延长"
+  所有类型：到期后出现「解锁」按钮 → Gate（密码 + 指纹）→ 执行解除；没有自动解除
   FAB「+」→ 选择类型
 
 添加锁
@@ -402,7 +404,7 @@ Shizuku 未就绪时：展示分步引导（安装 Shizuku → 通过无线调�
 |------|------|----------|
 | JVM 单元测试 | KDF、份额与 MK 包裹、文件格式往返（多分块）、篡改/错密钥失败、头部到期时间、`TrustedTime`（注入假时钟：前跳/回拨/重启）、`LockStore` 签名与篡改、命令拼接 | `./gradlew :app:testDebugUnitTest` |
 | Instrumented | Keystore 非指纹密钥、`CipherOutputStream` 在真实 Android 上的流式 GCM、`FolderEngine` 基于 `java.io` 的实现往返 | `./gradlew :app:connectedDebugAndroidTest` |
-| 模拟器 E2E（仅密码测试模式） | 安装 → 开启测试模式 → 设置 → 目录锁(含 SAF 授权)：验证文件已加密改名、到期前无法解锁、到期后解密还原 → 启动 Shizuku → 应用锁：`dumpsys` 验证挂起、到期自动解除 → 断网：`settings` 验证关闭、`svc wifi enable` 后看门狗再次关闭、到期恢复 | `scripts/e2e.sh` |
+| 模拟器 E2E（仅密码测试模式） | 安装 → 开启测试模式 → 设置 → 目录锁(含 SAF 授权)：验证文件已加密改名、到期前无法解锁、到期后解密还原 → 启动 Shizuku → 应用锁：`dumpsys` 验证挂起、到期后经 Gate 解除 → 断网：`settings` 验证关闭、`svc wifi enable` 后看门狗再次关闭、到期恢复 | `scripts/e2e.sh` |
 | 真实指纹 | 模拟器登记指纹后做一次手工冒烟 | 手动 |
 
 **流程纪律**：每个步骤单测/构建通过后再 commit；E2E 通过后再 push。
@@ -435,7 +437,7 @@ samadhi/
 └── android/
     ├── app/
     │   ├── src/main/kotlin/io/github/dongyuwei/samadhi/
-    │   │   ├── SamadhiApp.kt · MainActivity.kt · di/AppContainer.kt
+    │   │   ├── SamadhiApp.kt · MainActivity.kt · AppContainer.kt
     │   │   ├── crypto/    Crypto · Kdf · FileFormat · FileCrypto · KeystoreKeys
     │   │   ├── vault/     Vault · VaultManager · RecoveryKey
     │   │   ├── time/      TrustedTime · NetworkTime
@@ -465,7 +467,7 @@ samadhi/
 | M2 | 密钥体系 + 文件格式 + 可信时间 + 锁定存储 | 单测全绿 |
 | M3 | Gate、Setup、Home、设置（仅密码测试模式可用） | 模拟器可走完设置与解锁 |
 | M4 | 目录锁全流程 | E2E：加密/到期前拒绝/到期解密还原 |
-| M5 | Shizuku UserService、应用锁、断网锁、守护服务 | E2E：挂起/看门狗/到期自动解除 |
+| M5 | Shizuku UserService、应用锁、断网锁、守护服务 | E2E：挂起/看门狗/到期后手动解锁 |
 | M6 | CI、README、清理 | push 后 CI 产出预发布 APK |
 
 ---
@@ -473,7 +475,7 @@ samadhi/
 ## 16. 已知限制与后续工作
 
 1. **关网 + 改系统时间 + 重启** 可绕过时间锁（无服务器的情况下无法彻底防御）。
-2. **Shizuku 重启后不在线**：应用锁仍生效（API 36 已验证跨重启），但到期自动解除与断网看门狗不可用，直到用户重新启动 Shizuku。
+2. **Shizuku 重启后不在线**：应用锁仍生效（API 36 已验证跨重启），但无法手动解锁，断网看门狗也不可用（用户可手动打开网络），直到用户重新启动 Shizuku。
 3. **多卡设备**：只关闭默认数据订阅。后续可通过 UserService 内的 binder 调用逐订阅关闭。
 4. **卸载 / 清除数据**：目录密钥随之丢失，未解密的文件无法恢复，除非事先导出 `vault.json` 并保存了恢复密钥。后续可提供离线解密工具。
 5. **目录锁期间的新文件**：最长 6 小时后才会被加密。
@@ -493,7 +495,7 @@ samadhi/
 | 用 SAF 而非 `MANAGE_EXTERNAL_STORAGE` | 无需特殊权限，各厂商 ROM 均可用，授权可持久 |
 | MK 与份额解耦（包裹而非派生） | 因子失效后可重新绑定而不重加密数据 |
 | 运行期内完全忽略系统时间 | 最强、最简单；NTP 小修正带来的偏差仅秒级且只影响显示 |
-| 应用锁 / 断网到期自动解除，目录锁手动解密 | "锁定指定时间"的字面语义；目录解密天然需要密钥与用户操作 |
+| 所有锁到期后都需手动解锁（密码 + 指纹），不自动解除 | 用户要求；解锁始终是一次有意的双因子操作，断网锁的看门狗也保持到手动解锁为止 |
 | 加锁仅需密码，解锁需要密码 + 指纹 | 防旁人恶作剧，同时不增加日常摩擦 |
 | debug 仅密码测试模式 | 用户要求；release 包不含该代码路径 |
 | 单模块手工注入 | 项目规模小，避免框架与构建复杂度 |
