@@ -1,0 +1,15 @@
+# Gradle / Android
+android/.gradle/
+android/**/build/
+android/local.properties
+android/dist/
+android/.kotlin/
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+
+# Local secrets
+*.keystore
+*.jks
