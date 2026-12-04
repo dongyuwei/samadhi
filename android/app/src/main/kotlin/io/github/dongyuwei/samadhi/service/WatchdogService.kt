@@ -1,0 +1,147 @@
+package io.github.dongyuwei.samadhi.service
+
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.database.ContentObserver
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import io.github.dongyuwei.samadhi.AppContainer
+import io.github.dongyuwei.samadhi.R
+import io.github.dongyuwei.samadhi.SamadhiApp
+import io.github.dongyuwei.samadhi.shizuku.ShizukuState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+
+/**
+ * The network watchdog (design.md §8.2). It lives in the lean `:guard`
+ * process, which never loads Compose, and it does nothing at all until the
+ * system calls it:
+ *
+ * - a `ContentObserver` on the two switches, and
+ * - the default-network callback, for the case where a radio comes back on.
+ *
+ * There are no timers and no wake locks, so an untouched phone costs zero
+ * wakeups. When one of those events fires and a network lock exists, both
+ * switches are turned off again. The service stops itself as soon as the last
+ * network lock is gone.
+ */
+class WatchdogService : Service() {
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  private val handler = Handler(Looper.getMainLooper())
+  private lateinit var container: AppContainer
+  private lateinit var connectivity: ConnectivityManager
+  private var observing = false
+
+  /** Switches bounce for a moment while they change; one delayed reaction covers the whole burst. */
+  private val react = Runnable { enforce() }
+
+  private val observer = object : ContentObserver(handler) {
+    override fun onChange(selfChange: Boolean) = poke()
+  }
+
+  private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+    override fun onAvailable(network: Network) = poke()
+
+    override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+      if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) poke()
+    }
+  }
+
+  override fun onCreate() {
+    super.onCreate()
+    container = (application as SamadhiApp).container
+    Channels.ensure(this)
+    startAsForeground(
+      NOTIFICATION_ID,
+      NotificationCompat.Builder(this, Channels.GUARD)
+        .setSmallIcon(R.drawable.ic_notification)
+        .setContentTitle(getString(R.string.guard_notification_title))
+        .setContentText(getString(R.string.guard_notification_text))
+        .setOngoing(true)
+        .setSilent(true)
+        .setContentIntent(openAppIntent())
+        .build(),
+      ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+    )
+
+    contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.WIFI_ON), false, observer)
+    contentResolver.registerContentObserver(Settings.Global.getUriFor("mobile_data"), false, observer)
+    connectivity = getSystemService(ConnectivityManager::class.java)
+    connectivity.registerDefaultNetworkCallback(networkCallback)
+    observing = true
+
+    scope.launch {
+      container.lockManager.flow
+        .map { locks -> locks.locks.none { it.type == io.github.dongyuwei.samadhi.locks.LockType.NETWORK } }
+        .distinctUntilChanged()
+        .collect { noneLeft -> if (noneLeft) stopSelf() }
+    }
+    // Shizuku coming back (it does not survive a reboot) is the moment to enforce again.
+    scope.launch {
+      container.privileged.state.collect { state -> if (state == ShizukuState.READY) enforce() }
+    }
+  }
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    enforce()
+    return START_STICKY
+  }
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onDestroy() {
+    if (observing) {
+      contentResolver.unregisterContentObserver(observer)
+      connectivity.unregisterNetworkCallback(networkCallback)
+    }
+    handler.removeCallbacks(react)
+    scope.cancel()
+    super.onDestroy()
+  }
+
+  private fun poke() {
+    handler.removeCallbacks(react)
+    handler.postDelayed(react, DEBOUNCE_MS)
+  }
+
+  private fun enforce() {
+    scope.launch { container.networkLocker.enforceOff() }
+  }
+
+  companion object {
+    /** Starts the watchdog. Call whenever a network lock comes into existence. */
+    fun start(context: Context) {
+      context.startForegroundService(Intent(context, WatchdogService::class.java))
+    }
+
+    private const val NOTIFICATION_ID = 100
+    private const val DEBOUNCE_MS = 400L
+  }
+}
+
+/**
+ * Runs in the `:guard` process. After a reboot or an app update nothing else
+ * is alive, so this is what brings the watchdog back, and only when a network
+ * lock actually exists.
+ */
+class BootReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent) {
+    if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+    val container = (context.applicationContext as SamadhiApp).container
+    if (container.networkLocker.currentLock() != null) WatchdogService.start(context)
+  }
+}

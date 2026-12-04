@@ -49,3 +49,25 @@ class SoftwareTestKeys : BiometricKeyProvider {
 
   override fun reset() = Unit
 }
+
+/**
+ * `adb shell am broadcast -a io.github.dongyuwei.samadhi.debug.TEST_MODE --es mode password_only`
+ * (or `--es mode off`). Takes effect the next time the app process starts.
+ * Debug builds only; the release manifest declares no such receiver.
+ */
+class TestModeReceiver : android.content.BroadcastReceiver() {
+  override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+    if (intent.action != ACTION) return
+    val prefs = context.getSharedPreferences("samadhi", android.content.Context.MODE_PRIVATE)
+    val on = intent.getStringExtra("mode") == "password_only"
+    prefs.edit().putBoolean("password_test_mode", on).apply()
+    if (isOrderedBroadcast) {
+      resultCode = 1
+      resultData = "password_test_mode=$on"
+    }
+  }
+
+  companion object {
+    const val ACTION = "io.github.dongyuwei.samadhi.debug.TEST_MODE"
+  }
+}

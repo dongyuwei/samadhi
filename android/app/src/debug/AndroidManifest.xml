@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
+    <application>
+        <!-- Debug-only hook for automated tests: password-only mode (design.md §5.6). -->
+        <receiver
+            android:name=".debug.TestModeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.dongyuwei.samadhi.debug.TEST_MODE" />
+            </intent-filter>
+        </receiver>
+    </application>
+
+</manifest>

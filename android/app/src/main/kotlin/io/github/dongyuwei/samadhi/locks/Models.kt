@@ -39,6 +39,8 @@ data class LockRecord(
   /** Network state before the lock, restored when it ends. */
   val wifiWasOn: Boolean? = null,
   val dataWasOn: Boolean? = null,
+  /** Previous `wifi_wakeup` global setting ("1", "0" or "null"), restored when it ends. */
+  val wifiWakeupWas: String? = null,
   val job: FolderJobState? = null,
 ) {
   init {

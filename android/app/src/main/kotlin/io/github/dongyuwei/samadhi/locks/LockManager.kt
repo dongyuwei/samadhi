@@ -46,6 +46,9 @@ class LockManager(
     state.copy(locks = state.locks.filterNot { it.id == id })
   }
 
+  /** Changes the whole signed document; the file write happens on the calling thread. */
+  fun mutate(transform: (LockStoreFile) -> LockStoreFile): LockStoreFile = store.update(transform)
+
   fun update(id: String, transform: (LockRecord) -> LockRecord) = store.update { state ->
     state.copy(
       locks = state.locks.map { if (it.id == id) transform(it) else it },

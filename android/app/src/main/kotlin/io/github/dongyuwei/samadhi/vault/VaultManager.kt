@@ -86,6 +86,8 @@ class VaultManager(
   /** Derives the password key and opens the password share; throws [WrongPasswordException]. */
   fun verifyPassword(password: CharArray): PasswordTicket {
     val vault = load()
+    // A vault made with the fingerprint cannot be opened by the test key, or the other way round.
+    if (vault.mode != biometrics.mode) throw CryptoException("Vault was created for a different unlock method")
     val passwordKey = VaultKeys.passwordKey(password, vault.kdf)
     try {
       return PasswordTicket(passwordKey, vault.pw.open(passwordKey))

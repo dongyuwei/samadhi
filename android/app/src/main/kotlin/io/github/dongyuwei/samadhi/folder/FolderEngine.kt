@@ -3,6 +3,7 @@ package io.github.dongyuwei.samadhi.folder
 import io.github.dongyuwei.samadhi.crypto.Crypto
 import io.github.dongyuwei.samadhi.crypto.EncryptMeta
 import io.github.dongyuwei.samadhi.crypto.FileCrypto
+import io.github.dongyuwei.samadhi.crypto.FileHeader
 import java.io.IOException
 
 /** What a scan found in a locked tree. */
@@ -22,22 +23,8 @@ data class FileFailure(val name: String, val reason: String)
  */
 class FolderEngine(private val crypto: FileCrypto) {
 
-  fun scan(store: DocumentStore): ScanResult {
-    val plain = ArrayList<Doc>()
-    val containers = ArrayList<Doc>()
-    for (doc in store.listFiles()) {
-      when {
-        doc.name.endsWith(FileCrypto.ENCRYPTED_SUFFIX) -> containers.add(doc)
-        doc.name.endsWith(FileCrypto.TEMP_SUFFIX) || doc.name.endsWith(FileCrypto.DECRYPT_TEMP_SUFFIX) -> Unit
-        else -> plain.add(doc)
-      }
-    }
-    return ScanResult(plain, containers)
-  }
-
   /** Leftovers of interrupted runs; never user data, because originals are deleted last. */
-  fun leftovers(store: DocumentStore): List<Doc> =
-    store.listFiles().filter { isTempName(it.name) }
+  fun leftovers(store: DocumentStore): List<Doc> = scan(store).leftovers
 
   /**
    * Encrypts [doc] in place and returns the resulting container. On any
@@ -110,9 +97,6 @@ class FolderEngine(private val crypto: FileCrypto) {
     }
   }
 
-  private fun isTempName(name: String): Boolean =
-    name.endsWith(FileCrypto.TEMP_SUFFIX) || name.endsWith(FileCrypto.DECRYPT_TEMP_SUFFIX)
-
   private fun randomName(): String = Crypto.randomHex(8)
 
   /** "a.txt", "a (1).txt", "a (2).txt", … keeping the extension. */
@@ -139,7 +123,30 @@ class FolderEngine(private val crypto: FileCrypto) {
     }
 
   /** Authenticated facts about a container. */
-  class ContainerInfo(val header: io.github.dongyuwei.samadhi.crypto.FileHeader, val originalName: String) {
+  class ContainerInfo(val header: FileHeader, val originalName: String) {
     val lockedUntil: Long get() = header.lockedUntil
+  }
+
+  /** What the names in a tree say about its files. */
+  data class ScanResult(val plainFiles: List<Doc>, val containers: List<Doc>, val leftovers: List<Doc>)
+
+  companion object {
+    /** Classifies every file by name. Needs no key, so it is safe to call at any time. */
+    fun scan(store: DocumentStore): ScanResult {
+      val plain = ArrayList<Doc>()
+      val containers = ArrayList<Doc>()
+      val leftovers = ArrayList<Doc>()
+      for (doc in store.listFiles()) {
+        when {
+          doc.name.endsWith(FileCrypto.ENCRYPTED_SUFFIX) -> containers.add(doc)
+          isTempName(doc.name) -> leftovers.add(doc)
+          else -> plain.add(doc)
+        }
+      }
+      return ScanResult(plain, containers, leftovers)
+    }
+
+    fun isTempName(name: String): Boolean =
+      name.endsWith(FileCrypto.TEMP_SUFFIX) || name.endsWith(FileCrypto.DECRYPT_TEMP_SUFFIX)
   }
 }

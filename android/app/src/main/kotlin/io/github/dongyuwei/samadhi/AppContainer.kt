@@ -2,10 +2,15 @@ package io.github.dongyuwei.samadhi
 
 import android.content.Context
 import io.github.dongyuwei.samadhi.debug.DebugSupport
+import io.github.dongyuwei.samadhi.folder.FolderCoordinator
 import io.github.dongyuwei.samadhi.gate.UnlockGate
+import io.github.dongyuwei.samadhi.locks.AppCatalog
+import io.github.dongyuwei.samadhi.locks.AppLocker
 import io.github.dongyuwei.samadhi.locks.LockManager
 import io.github.dongyuwei.samadhi.locks.LockStore
 import io.github.dongyuwei.samadhi.locks.LockStoreFile
+import io.github.dongyuwei.samadhi.locks.NetworkLocker
+import io.github.dongyuwei.samadhi.shizuku.PrivilegedClient
 import io.github.dongyuwei.samadhi.storage.KeystoreIntegrityMac
 import io.github.dongyuwei.samadhi.storage.SignedFile
 import io.github.dongyuwei.samadhi.time.FileTimeStateStore
@@ -20,9 +25,9 @@ import io.github.dongyuwei.samadhi.vault.VaultStore
 import java.io.File
 
 /**
- * Manual dependency container. Everything here lives as long as the process;
- * services and the activity fetch collaborators from it instead of building
- * their own copies, so they share one lock store and one trusted clock.
+ * Manual dependency container, built in every process (the UI process and the
+ * lean `:guard` process alike). It deliberately holds no UI classes, so the
+ * watchdog process never pays for Compose.
  */
 class AppContainer(val appContext: Context) {
   private val filesDir: File get() = appContext.filesDir
@@ -54,4 +59,10 @@ class AppContainer(val appContext: Context) {
   val gate = UnlockGate(vault, lockManager, time)
 
   val networkTime = NetworkTime()
+
+  val privileged = PrivilegedClient(appContext)
+  val appCatalog = AppCatalog(appContext)
+  val appLocker = AppLocker(privileged, lockManager, time)
+  val networkLocker = NetworkLocker(appContext, privileged, lockManager, time)
+  val folderCoordinator = FolderCoordinator(appContext, lockManager, vault, time)
 }

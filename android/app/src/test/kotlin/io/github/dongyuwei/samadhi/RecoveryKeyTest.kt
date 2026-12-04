@@ -3,6 +3,7 @@ package io.github.dongyuwei.samadhi
 import io.github.dongyuwei.samadhi.vault.RecoveryKey
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,11 +38,13 @@ class RecoveryKeyTest {
 
   @Test
   fun aMistypedKeyIsADifferentKey() {
-    val key = RecoveryKey.generate()
-    val text = RecoveryKey.format(key)
-    val index = text.indexOf('A').let { if (it >= 0) it else 0 }
-    val changed = text.substring(0, index) + 'B' + text.substring(index + 1)
-    assertTrue(!key.contentEquals(RecoveryKey.parse(changed)))
+    val text = RecoveryKey.format(RecoveryKey.generate())
+    // Change one character in the middle of the first group.
+    val replacement = if (text[1] == 'B') 'C' else 'B'
+    val changed = text.substring(0, 1) + replacement + text.substring(2)
+    val original = RecoveryKey.parse(text)
+    val mistyped = RecoveryKey.parse(changed)
+    assertFalse(original.contentEquals(mistyped))
   }
 
   @Test

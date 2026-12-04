@@ -2,4 +2,13 @@
 <resources>
     <string name="app_name">samādhi</string>
     <string name="app_tagline">在指定时间内锁住任意应用、目录或网络。</string>
+
+    <!-- Notifications -->
+    <string name="channel_guard">断网看门狗</string>
+    <string name="channel_jobs">目录任务</string>
+    <string name="guard_notification_title">网络已锁定</string>
+    <string name="guard_notification_text">Wi-Fi 与移动数据将保持关闭，直到你解锁。</string>
+    <string name="job_notification_title">正在处理目录</string>
+    <string name="job_notification_encrypting">加密中 · %1$d / %2$d 个文件</string>
+    <string name="job_notification_decrypting">还原中 · %1$d / %2$d 个文件</string>
 </resources>

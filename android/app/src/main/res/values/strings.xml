@@ -2,4 +2,13 @@
 <resources>
     <string name="app_name">samādhi</string>
     <string name="app_tagline">Lock any app, folder or network for a set time.</string>
+
+    <!-- Notifications -->
+    <string name="channel_guard">Network watchdog</string>
+    <string name="channel_jobs">Folder jobs</string>
+    <string name="guard_notification_title">Network locked</string>
+    <string name="guard_notification_text">Wi-Fi and mobile data are kept off until you unlock.</string>
+    <string name="job_notification_title">Working on your folder</string>
+    <string name="job_notification_encrypting">Encrypting · %1$d / %2$d files</string>
+    <string name="job_notification_decrypting">Restoring · %1$d / %2$d files</string>
 </resources>

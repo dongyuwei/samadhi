@@ -51,11 +51,11 @@ class FolderEngineTest {
     val b = write("photos/2024/img.jpg", 200_000)
     val c = write("photos/empty", 0)
 
-    val plain = engine.scan(store).plainFiles
+    val plain = FolderEngine.scan(store).plainFiles
     assertEquals(3, plain.size)
     for (doc in plain) engine.encryptFile(store, doc, meta)
 
-    val scan = engine.scan(store)
+    val scan = FolderEngine.scan(store)
     assertEquals(0, scan.plainFiles.size)
     assertEquals(3, scan.containers.size)
     assertTrue(names().all { it.endsWith(".samadhi") })
@@ -77,7 +77,7 @@ class FolderEngineTest {
   @Test
   fun containerNeedsTheRightVault() {
     write("secret.txt", 50).let { }
-    val doc = engine.scan(store).plainFiles.single()
+    val doc = FolderEngine.scan(store).plainFiles.single()
     val container = engine.encryptFile(store, doc, meta)
     assertThrows(CryptoException::class.java) { engine.readHeader(store, container, "vault-B") }
     assertThrows(CryptoException::class.java) {
@@ -90,7 +90,7 @@ class FolderEngineTest {
   @Test
   fun restoredNameClashesGetASuffixInsteadOfOverwriting() {
     write("report.txt", 10, seed = 1)
-    val doc = engine.scan(store).plainFiles.single()
+    val doc = FolderEngine.scan(store).plainFiles.single()
     val container = engine.encryptFile(store, doc, meta)
 
     // Someone drops a new "report.txt" into the folder while it is locked.
@@ -105,7 +105,7 @@ class FolderEngineTest {
   @Test
   fun aFailedEncryptionLeavesTheOriginalUntouched() {
     val original = write("important.txt", 5_000)
-    val doc = engine.scan(store).plainFiles.single()
+    val doc = FolderEngine.scan(store).plainFiles.single()
     val broken = object : FileDocumentStore(root) {
       override fun createSibling(doc: Doc, name: String): OpenDoc = throw java.io.IOException("disk full")
     }
@@ -117,7 +117,7 @@ class FolderEngineTest {
   @Test
   fun aFailedVerificationNeverDeletesThePlaintext() {
     val original = write("important.txt", 5_000)
-    val doc = engine.scan(store).plainFiles.single()
+    val doc = FolderEngine.scan(store).plainFiles.single()
     // Corrupt whatever gets written to the staging file: verification must catch it.
     val corrupting = object : FileDocumentStore(root) {
       override fun createSibling(doc: Doc, name: String): OpenDoc {
@@ -141,7 +141,7 @@ class FolderEngineTest {
   @Test
   fun aFailedDecryptionKeepsTheContainer() {
     write("doc.txt", 1_000)
-    val doc = engine.scan(store).plainFiles.single()
+    val doc = FolderEngine.scan(store).plainFiles.single()
     val container = engine.encryptFile(store, doc, meta)
     val info = engine.readHeader(store, container, "vault-A")
     val bytes = File(root, container.id).readBytes()
@@ -157,9 +157,9 @@ class FolderEngineTest {
     write("keep.txt", 10)
     File(root, "abc.samadhi.tmp").writeBytes(byteArrayOf(1, 2, 3))
     File(root, "def.samadhi.restoring").writeBytes(byteArrayOf(4))
-    assertEquals(2, engine.leftovers(store).size)
-    assertEquals(1, engine.scan(store).plainFiles.size)
-    for (leftover in engine.leftovers(store)) store.delete(leftover)
+    assertEquals(2, FolderEngine.scan(store).leftovers.size)
+    assertEquals(1, FolderEngine.scan(store).plainFiles.size)
+    for (leftover in FolderEngine.scan(store).leftovers) store.delete(leftover)
     assertEquals(setOf("keep.txt"), names())
   }
 
@@ -173,24 +173,24 @@ class FolderEngineTest {
         return super.openRead(doc)
       }
     }
-    val a = engine.scan(denying).plainFiles.first { it.name == "a.txt" }
+    val a = FolderEngine.scan(denying).plainFiles.first { it.name == "a.txt" }
     assertThrows(java.io.FileNotFoundException::class.java) { engine.encryptFile(denying, a, meta) }
     // Nothing was touched, and the staging file was cleaned up.
     assertEquals(setOf("a.txt", "b.txt"), names())
-    assertEquals(0, engine.leftovers(store).size)
+    assertEquals(0, FolderEngine.scan(store).leftovers.size)
   }
 
   @Test
   fun stagingFilesAreNeverTreatedAsContent() {
     write("x.txt", 10)
     File(root, "stage.samadhi.tmp").writeBytes(ByteArray(5))
-    assertEquals(listOf("x.txt"), engine.scan(store).plainFiles.map { it.name })
+    assertEquals(listOf("x.txt"), FolderEngine.scan(store).plainFiles.map { it.name })
   }
 
   @Test
   fun encryptingATempOrContainerIsRefused() {
     write("y.txt", 10)
-    val doc = engine.scan(store).plainFiles.single()
+    val doc = FolderEngine.scan(store).plainFiles.single()
     val container = engine.encryptFile(store, doc, meta)
     assertThrows(IllegalArgumentException::class.java) { engine.encryptFile(store, container, meta) }
   }
