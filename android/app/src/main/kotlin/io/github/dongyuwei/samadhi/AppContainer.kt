@@ -37,14 +37,15 @@ class AppContainer(val appContext: Context) {
   /** One HMAC key authenticates every signed file. */
   val integrityMac = KeystoreIntegrityMac()
 
-  val time: TrustedTime = TrustedTime(
-    FileTimeStateStore(SignedFile(File(filesDir, "time.json"), integrityMac, TimeState.serializer())),
-    SystemClockSource(appContext),
+  /** Everything signed lives under one key. */
+  private val timeStateStore = FileTimeStateStore(
+    SignedFile(File(filesDir, "time.json"), integrityMac, TimeState.serializer())
   )
+  private val lockFile = SignedFile(File(filesDir, "locks.json"), integrityMac, LockStoreFile.serializer())
 
-  val lockStore = LockStore(
-    SignedFile(File(filesDir, "locks.json"), integrityMac, LockStoreFile.serializer())
-  )
+  val time: TrustedTime = TrustedTime(timeStateStore, SystemClockSource(appContext))
+
+  val lockStore = LockStore(lockFile)
   val lockManager = LockManager(lockStore, time)
 
   val biometricKeys: BiometricKeyProvider =
@@ -65,4 +66,16 @@ class AppContainer(val appContext: Context) {
   val appLocker = AppLocker(privileged, lockManager, time)
   val networkLocker = NetworkLocker(appContext, privileged, lockManager, time)
   val folderCoordinator = FolderCoordinator(appContext, lockManager, vault, time)
+
+  /**
+   * Factory reset of everything on this device: the vault, every lock, the
+   * time anchors and the integrity key. Encrypted files stay encrypted. The
+   * caller has verified the recovery key and released what it could.
+   */
+  fun wipeAllState() {
+    vault.wipe()
+    lockStore.wipe()
+    timeStateStore.wipe()
+    integrityMac.delete()
+  }
 }

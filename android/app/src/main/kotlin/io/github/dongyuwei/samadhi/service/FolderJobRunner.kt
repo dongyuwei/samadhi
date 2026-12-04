@@ -82,7 +82,7 @@ internal fun folderJobNotification(context: Context, jobs: Collection<FolderProg
  * itself the moment none is left. Nothing here is scheduled or repeated.
  */
 object FolderJobRunner {
-  data class JobEvent(val lockId: String, val outcome: JobOutcome?, val error: Throwable?)
+  data class JobEvent(val lockId: String, val decrypting: Boolean, val outcome: JobOutcome?, val error: Throwable?)
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private val state = MutableStateFlow<Map<String, FolderProgress>>(emptyMap())
@@ -113,11 +113,11 @@ object FolderJobRunner {
     scope.launch {
       try {
         val outcome = work { progress -> state.value = state.value + (lockId to progress) }
-        events.tryEmit(JobEvent(lockId, outcome, null))
+        events.tryEmit(JobEvent(lockId, decrypting, outcome, null))
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
-        events.tryEmit(JobEvent(lockId, null, e))
+        events.tryEmit(JobEvent(lockId, decrypting, null, e))
       } finally {
         state.value = state.value - lockId
       }

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="?attr/colorControlNormal">
+    <!-- Material "network_wifi" -->
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M12,3C7.31,3 3.07,4.9 0,7.98L12,21L24,7.98C20.93,4.9 16.69,3 12,3z" />
+</vector>

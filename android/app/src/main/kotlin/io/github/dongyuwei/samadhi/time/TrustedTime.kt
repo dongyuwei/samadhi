@@ -198,4 +198,6 @@ class FileTimeStateStore(private val signed: SignedFile<TimeState>) : TimeStateS
   override fun load(): TimeState? = if (signed.exists()) signed.load() else null
 
   override fun save(state: TimeState) = signed.save(state)
+
+  fun wipe() = signed.delete()
 }

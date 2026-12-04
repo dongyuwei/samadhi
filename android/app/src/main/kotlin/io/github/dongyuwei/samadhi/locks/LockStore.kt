@@ -35,6 +35,13 @@ class LockStore(private val signed: SignedFile<LockStoreFile>) {
 
   fun current(): LockStoreFile = source.value
 
+  /** Forgets every lock and the signed file they lived in. */
+  fun wipe() = synchronized(mutex) {
+    signed.delete()
+    source.set(LockStoreFile())
+    tamperFlag.set(false)
+  }
+
   /** Applies [transform] and persists the result atomically. */
   fun update(transform: (LockStoreFile) -> LockStoreFile): LockStoreFile = synchronized(mutex) {
     if (tamperFlag.value) throw TamperedException("Lock store is tampered")
