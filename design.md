@@ -462,16 +462,17 @@ Shizuku 未就绪时：展示原因、重试 / 允许按钮和官方启动指南
 | `test` | JDK 17，`:app:testDebugUnitTest` | 全部 |
 | `release` | 构建 release APK → `android/dist/samadhi-<版本>.apk` + `SHA256SUMS` → artifact | `test` 通过后；失败则不构建、不发布 |
 
-- **每个 master 提交一个预发布版**（参照 hallelujah_im 的 `ci.yml`）：push 到 `master` 且单测通过后，用 `gh release create --prerelease` 发布一个 tag 为 `build-<短哈希>` 的 GitHub Release，标题为该提交的标题，说明里列出上一个发布 tag 以来的提交。每个提交的预发布版是彼此独立的 Release，因此可以单独转正。
-- **转正式版不需要重新构建、也不需要再跑工作流**：在 GitHub 上打开该预发布版 → Edit → 取消勾选 *Set as a pre-release* → 勾选 *Set as the latest release* → Update。APK 就是 CI 从该提交构建并测过的那一个。想带版本号的话，在同一个对话框里把 tag 改名为 `v1.2.0`。
-- 重跑同一提交的工作流时，先删除该提交已有的 Release 及其 tag（`gh release delete --cleanup-tag`）再创建，不会留下重复的发布；变更范围会跳过自己的 tag，所以重跑不会让说明变成空的。
+- **每个 master 提交一个预发布版**（参照 hallelujah_im 的 `ci.yml`）：push 到 `master` 且单测通过后，用 `gh release create --prerelease` 发布一个 GitHub Release，标题为 `<版本>: <提交标题>`，说明里列出上一个发布 tag 以来的提交。每个提交的预发布版是彼此独立的 Release，因此可以单独转正。
+- **tag 必须是版本号**（`v0.0.<run_number>`），不能用 `build-<短哈希>`：GitHub 只对"看起来像版本"的 tag 提供 *Set as the latest release* 选项，其它 tag 的 Release label 只有 None / Pre-release 两项。提交哈希写在标题之外的发布说明里（版本号靠 `run_number` 递增，所以越新的构建版本号越大，可以作为 latest）。
+- **转正式版不需要重新构建、也不需要再跑工作流**：在 GitHub 上打开该预发布版 → Edit → Release label 选 *Set as the latest release* → Update。APK 就是 CI 从该提交构建并测过的那一个。
+- 重跑同一次运行时，先删除该版本已有的 Release 及其 tag（`gh release delete --cleanup-tag`）再创建，不会留下重复的发布；变更范围按版本号排序（`--sort=-v:refname`）并跳过自己的 tag，所以重跑不会让说明变成空的。
 - PR：单测 + 构建产物，不发布。
 - 手工运行（`workflow_dispatch`）与 push 等价：在 `master` 上运行即发布该提交的预发布版。
 
 **E2E 不在 CI 上跑**：它需要一台启动好的模拟器和约 8 分钟，而且 GitHub 的无头 runner 上模拟器未必能启动。E2E 是本地门禁：push 之前跑 `scripts/emulator.sh` + `scripts/e2e.py`（§12）。
 
 签名：有 `SAMADHI_KEYSTORE_BASE64 / _PASSWORD / _ALIAS / _KEY_PASSWORD` secret 时正式签名，否则使用 debug key（APK 始终可安装，但与正式签名版互相不能覆盖安装）。
-版本：`0.0.0-dev.<run_number>+g<短哈希>`（SemVer 构建元数据），文件名 `samadhi-<版本>.apk`。应用内「关于」显示 `tag-version-hash-date` 构建戳。
+版本：master 上发布的是 `0.0.<run_number>`（tag `v0.0.<run_number>`）；PR 构建不发布，用 `0.0.0-dev.<run_number>+g<短哈希>`。文件名 `samadhi-<版本>.apk`。应用内「关于」显示 `tag-version-hash-date` 构建戳。
 
 ---
 

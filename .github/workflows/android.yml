@@ -1,19 +1,15 @@
 # Build the Android app and publish one pre-release per commit.
 #
 # - Every push to master: unit tests, then a release build, published as a
-#   GitHub pre-release tagged build-<commit>. The notes list the commits
-#   since the previous release tag.
+#   GitHub pre-release. The tag is a version (v0.0.<run>) so that GitHub
+#   accepts it as a release that can be marked "latest"; the commit is named
+#   in the title and in the version's build metadata. The notes list the
+#   commits since the previous release tag.
 # - Pull request: unit tests and a release build, nothing published.
 #
 # To make a commit a stable release, no rebuild and no new run is needed:
-# open that pre-release on GitHub, edit it, clear "Set as a pre-release"
-# and set "Set as the latest release". Rename the tag to v1.2.0 there if
-# you like a version number; the APK is the same either way.
-#
-# The emulator end-to-end test (scripts/e2e.py) is not run here: it needs a
-# booted emulator and about eight minutes, so it is a local gate instead.
-# Run it before pushing:
-#   scripts/emulator.sh && SHIZUKU_APK=... python3 scripts/e2e.py
+# open that pre-release on GitHub, click Edit, choose "Set as the latest
+# release" under Release label, and Update. The APK is the same one.
 #
 # Optional repository secrets for release signing. Without them the APK is
 # debug-signed, which is fine to install, but a signed build cannot be
@@ -148,24 +144,27 @@ jobs:
           } >> "$GITHUB_ENV"
 
       # One place decides what this build is. On master it is a pre-release
-      # of one commit, named after that commit; on a pull request it is
-      # nothing that gets published.
+      # of one commit; on a pull request it is nothing that gets published.
       - name: Decide the version
         run: |
           set -eu
           SHA="$(git rev-parse --short HEAD)"
           if [[ "$GITHUB_REF" == "refs/heads/master" && "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
-            TAG="build-$SHA"
+            # A real version, not build-<sha>: GitHub only offers "Set as the
+            # latest release" for tags that look like versions. The run
+            # number makes it increase, so a later build can be the latest.
+            VERSION="0.0.$GITHUB_RUN_NUMBER"
+            TAG="v$VERSION"
           else
+            VERSION="0.0.0-dev.$GITHUB_RUN_NUMBER+g$SHA"
             TAG=""
           fi
-          VERSION="0.0.0-dev.$GITHUB_RUN_NUMBER+g$SHA"
           {
             echo "SHA=$SHA"
             echo "TAG=$TAG"
             echo "VERSION=$VERSION"
           } >> "$GITHUB_ENV"
-          echo "version=$VERSION tag=${TAG:-none}"
+          echo "version=$VERSION tag=${TAG:-none} commit=$SHA"
 
       - name: Build the APK
         run: |
@@ -192,8 +191,8 @@ jobs:
       # One pre-release per commit, so each is a separate release that can be
       # promoted on GitHub on its own. Commit subjects since the previous
       # release tag become the notes (this commit's own tag is skipped, so a
-      # re-run does not shrink the range to nothing). An existing release for
-      # this commit, from a re-run, is replaced together with its tag.
+      # re-run does not shrink the range to nothing). A re-run replaces the
+      # release this run number already made, together with its tag.
       - name: Publish the pre-release
         if: env.TAG != ''
         env:
@@ -202,19 +201,19 @@ jobs:
           set -euo pipefail
           APK="$(ls android/dist/*.apk)"
           SUBJECT="$(git log -1 --pretty=format:'%s' HEAD)"
-          TITLE="${SUBJECT:-Automated build ${SHA}}"
+          TITLE="$VERSION: ${SUBJECT:-automated build}"
 
           RANGE="HEAD"
-          for t in $(git tag --sort=-creatordate); do
-            if [ "$t" != "$TAG" ]; then RANGE="${t}..HEAD"; break; fi
+          for t in $(git tag --sort=-v:refname); do
+            if [ "$t" != "$TAG" ]; then RANGE="$t..HEAD"; break; fi
           done
           CHANGELOG="$(git log --pretty=format:'- %s' "$RANGE" | head -n 30)"
 
-          NOTES="Pre-release built from commit ${SHA} (${VERSION}).
+          NOTES="Pre-release built from commit ${SHA}.
 
           App and network locks need Shizuku, started from a computer through adb.
 
-          To publish this as a stable release: edit this release, clear \"Set as a pre-release\" and set \"Set as the latest release\"."
+          To publish this as a stable release: edit this release and choose \"Set as the latest release\"."
           if [ -n "$CHANGELOG" ]; then
             NOTES="$(printf '%s\n\n%s' "$NOTES" "$CHANGELOG")"
           fi

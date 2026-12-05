@@ -13,7 +13,7 @@ Seven, 15, 30, 90, 150 or 365 days, a few hours, or any date and time you pick. 
 
 ## Install
 
-1. Get the APK from [Releases](https://github.com/dongyuwei/samadhi/releases) — the newest stable one, or the newest `build-<commit>` pre-release — and install it. (Android 11 or newer.)
+1. Get the newest APK from [Releases](https://github.com/dongyuwei/samadhi/releases) and install it. (Android 11 or newer.)
 2. Install the [Shizuku manager](https://github.com/RikkaApps/Shizuku/releases) and start Shizuku — [through adb on a computer](https://shizuku.rikka.app/guide/setup/) (no root needed), or wirelessly. App and network locks need it; folder locks do not.
 3. Open samādhi. Set a password, bind your fingerprint, and **write down the recovery key** it shows you.
 
@@ -160,5 +160,5 @@ Battery is a hard constraint and the code is written to it. When you change anyt
 
 `.github/workflows/android.yml` runs on every push and pull request: the unit tests, then a release build. The APK is only built and published when the tests pass. The end-to-end test is not run on CI — it needs a booted emulator and about eight minutes — so run it locally before pushing (see above).
 
-- **One pre-release per commit**: every push to `master` publishes a GitHub pre-release tagged `build-<commit>`, titled with the commit's subject and listing the commits since the previous release. Find them under [Releases](https://github.com/dongyuwei/samadhi/releases).
-- **A stable release is a pre-release you promote.** No rebuild, no tag to push: open that pre-release, click *Edit*, untick **Set as a pre-release**, tick **Set as the latest release**, and *Update release*. The APK is exactly the one CI built and tested from that commit. Rename the tag to `v1.2.0` in the same dialog if you want a version number in it.
+- **One pre-release per commit**: every push to `master` publishes a GitHub pre-release tagged `v0.0.<run>`, titled `0.0.<run>: <commit subject>` and listing the commits since the previous release. Find them under [Releases](https://github.com/dongyuwei/samadhi/releases).
+- **A stable release is a pre-release you promote.** No rebuild, no tag to push: open that pre-release, click *Edit*, pick **Set as the latest release** under *Release label*, and *Update release*. The APK is exactly the one CI built and tested from that commit.
