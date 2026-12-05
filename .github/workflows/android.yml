@@ -2,7 +2,11 @@
 #
 # - Push to master, or a pull request: unit tests, then a release build. On
 #   master the build is also published to the rolling "pre-release".
-# - Push a tag v*: the release build is attached to a GitHub Release.
+# - A stable release, either way:
+#     * Actions tab -> Android -> "Run workflow" -> type a version (1.2.0),
+#       or
+#     * git tag v1.2.0 && git push origin v1.2.0
+#   Both publish a GitHub Release with the APK and SHA256SUMS.
 #
 # The emulator end-to-end test (scripts/e2e.py) is not run here: it needs a
 # booted emulator and about eight minutes, so it is a local gate instead.
@@ -21,6 +25,11 @@ on:
       - "scripts/**"
       - ".github/workflows/android.yml"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, without the v (for example 1.2.0). Leave empty to only build."
+        required: false
+        type: string
 
 permissions:
   contents: write # moving the pre-release tag and creating releases
@@ -132,19 +141,55 @@ jobs:
             echo "SAMADHI_KEY_PASSWORD=${KEY_PASS:-$KEYSTORE_PASS}"
           } >> "$GITHUB_ENV"
 
+      # One place decides what this build is: a stable release (a v* tag was
+      # pushed, or a version was typed into "Run workflow") or a development
+      # build. Later steps only read VERSION, TAG and STABLE.
+      - name: Decide the version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          stable=false
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            TAG="$GITHUB_REF_NAME"
+            stable=true
+          elif [[ -n "${INPUT_VERSION// }" ]]; then
+            VERSION="$(echo "$INPUT_VERSION" | tr -d '[:space:]')"
+            VERSION="${VERSION#v}" # "v1.2.0" is an easy habit; accept it
+            TAG="v$VERSION"
+            stable=true
+          else
+            VERSION="0.0.0-dev.$GITHUB_RUN_NUMBER"
+            TAG=""
+          fi
+          if [[ "$stable" == true ]]; then
+            # Same shape as the tag trigger, so both ways of releasing agree.
+            [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?$ ]] \
+              || { echo "::error::'$VERSION' is not a version. Use something like 1.2.0 or 1.2.0-beta.1"; exit 1; }
+            if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null 2>&1; then
+              if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+                echo "::error::The tag $TAG already exists. Bump the version, or delete the tag to re-release it."
+                exit 1
+              fi
+              # A tag that was moved: release wherever it points now.
+              echo "The tag $TAG already exists; the release will follow it."
+            fi
+          fi
+          {
+            echo "VERSION=$VERSION"
+            echo "TAG=$TAG"
+            echo "STABLE=$stable"
+          } >> "$GITHUB_ENV"
+          echo "version=$VERSION tag=${TAG:-none} stable=$stable"
+
       - name: Build the APK
         run: |
           cd android
-          if [[ "$GITHUB_REF_NAME" == v* ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-            GIT_TAG="$GITHUB_REF_NAME"
-          else
-            VERSION="0.0.0-dev.$GITHUB_RUN_NUMBER"
-            GIT_TAG=""
-          fi
           ./gradlew --no-daemon :app:assembleRelease \
             -PversionName="$VERSION" -PversionCode="$GITHUB_RUN_NUMBER" \
-            -PgitTag="$GIT_TAG" \
+            -PgitTag="$TAG" \
             -PgitHash="$(git rev-parse --short HEAD)" \
             -PbuildDate="$(date -u +%Y%m%d)"
           mkdir -p dist
@@ -188,11 +233,20 @@ jobs:
             android/dist/*.apk
             android/dist/SHA256SUMS
 
-      - name: Create the GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+      # A stable release. With a typed version the tag does not exist yet;
+      # the action creates it at the commit this workflow ran on, then pushes it.
+      - name: Publish the stable release
+        if: env.STABLE == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.TAG }}
+          name: samādhi ${{ env.VERSION }}
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            ${{ github.event_name == 'workflow_dispatch' && format('Released from {0} at {1}.', github.ref_name, github.sha) || '' }}
+
+            App and network locks need Shizuku, started from a computer through adb.
           files: |
             android/dist/*.apk
             android/dist/SHA256SUMS
-          generate_release_notes: true

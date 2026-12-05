@@ -158,4 +158,14 @@ Battery is a hard constraint and the code is written to it. When you change anyt
 
 ### CI
 
-`.github/workflows/android.yml` runs on every push and pull request: the unit tests, then a release build. The APK is only built and published when the tests pass. The end-to-end test is not run on CI — it needs a booted emulator and about eight minutes — so run it locally before pushing (see above). Every push to `master` publishes it to the rolling [pre-release](https://github.com/dongyuwei/samadhi/releases); pushing a `v*` tag creates a full GitHub Release with the APK and `SHA256SUMS`.
+`.github/workflows/android.yml` runs on every push and pull request: the unit tests, then a release build. The APK is only built and published when the tests pass. The end-to-end test is not run on CI — it needs a booted emulator and about eight minutes — so run it locally before pushing (see above).
+
+- **Development builds**: every push to `master` replaces the rolling [pre-release](https://github.com/dongyuwei/samadhi/releases), versioned `0.0.0-dev.<run>`.
+- **Stable releases are manual.** Either open *Actions → Android → Run workflow*, type a version such as `1.2.0`, and run it on the branch to release; or push a tag:
+
+  ```sh
+  ./gradlew -p android :app:testDebugUnitTest        # and the end-to-end test, above
+  git tag v1.2.0 && git push origin v1.2.0
+  ```
+
+  Both create the `v1.2.0` tag at that commit and publish a GitHub Release with the APK and `SHA256SUMS`. A version whose tag already exists is refused, so a release is never overwritten by accident.
