@@ -93,6 +93,14 @@ fun HomeScreen(vm: MainViewModel, onOpen: (Screen) -> Unit) {
   var extendTarget by remember { mutableStateOf<LockRecord?>(null) }
   var lastEvent by remember { mutableStateOf<FolderJobRunner.JobEvent?>(null) }
 
+  // With a session already open in this stint, the action runs straight
+  // away; only a fresh stint asks for password and fingerprint.
+  fun runOrOpenGate(lock: LockRecord, action: GateAction) {
+    val live = vm.liveSession()
+    if (live != null) scope.launch { withGate(vm, lock, action, live, show) } else gateRequest = lock to action
+  }
+
+
   // Coming back to the app is the moment to re-check the world; all of it runs off the main thread.
   LaunchedEffect(Unit) { vm.refreshShizuku() }
   LaunchedEffect(Unit) { FolderJobRunner.finished.collect { lastEvent = it } }
@@ -156,8 +164,8 @@ fun HomeScreen(vm: MainViewModel, onOpen: (Screen) -> Unit) {
             shizukuReady = shizuku == ShizukuState.READY,
             plainFiles = scans[lock.id],
             progress = jobs[lock.id],
-            onUnlock = { gateRequest = lock to GateAction.UNLOCK },
-            onEncrypt = { gateRequest = lock to GateAction.ENCRYPT },
+            onUnlock = { runOrOpenGate(lock, GateAction.UNLOCK) },
+            onEncrypt = { runOrOpenGate(lock, GateAction.ENCRYPT) },
             onExtend = { extendTarget = lock },
           )
         }
@@ -230,9 +238,6 @@ private suspend fun withGate(vm: MainViewModel, lock: LockRecord, action: GateAc
     // Logged as well as shown: a job that never starts leaves no other trace.
     Log.e(TAG, "Could not run $action for ${lock.id}", e)
     show(errorText(vm.getApplication(), e))
-  } finally {
-    // The job keeps its own copy of the key; the session itself is over.
-    vm.endSession()
   }
 }
 

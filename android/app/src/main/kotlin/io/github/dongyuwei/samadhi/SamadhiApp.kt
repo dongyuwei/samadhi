@@ -10,17 +10,17 @@ class SamadhiApp : Application() {
 
   override fun attachBaseContext(base: Context) {
     super.attachBaseContext(base)
-    // ShizukuProvider is a ContentProvider, so this has to precede its creation.
-    // Not in init: the base context, and with it the package name, is not attached yet.
-    ShizukuProvider.enableMultiProcessSupport(isMainProcess())
+    // Gates how the app receives the Shizuku server's binder; required even
+    // though the app is a single process now. Must run before the provider,
+    // hence attachBaseContext rather than onCreate.
+    ShizukuProvider.enableMultiProcessSupport(true)
   }
 
   override fun onCreate() {
     super.onCreate()
-    if (!isMainProcess()) ShizukuProvider.requestBinderForNonProviderProcess(this)
+    // One process: the watchdog and the UI share this Shizuku connection, so
+    // there is no binder handoff between processes to go wrong.
     container = AppContainer(this)
     container.privileged.start()
   }
-
-  private fun isMainProcess(): Boolean = Application.getProcessName() == packageName
 }

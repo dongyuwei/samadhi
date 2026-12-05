@@ -42,12 +42,11 @@
             </intent-filter>
         </activity>
 
-        <!-- Network watchdog: lean process without Compose, purely event driven. -->
+        <!-- Network watchdog: purely event driven, no timers (design.md §8.2). -->
         <service
             android:name=".service.WatchdogService"
             android:exported="false"
-            android:foregroundServiceType="specialUse"
-            android:process=":guard">
+            android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps Wi-Fi and mobile data switched off while a network lock exists" />
@@ -62,8 +61,7 @@
         <receiver
             android:name=".service.BootReceiver"
             android:directBootAware="false"
-            android:exported="true"
-            android:process=":guard">
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />

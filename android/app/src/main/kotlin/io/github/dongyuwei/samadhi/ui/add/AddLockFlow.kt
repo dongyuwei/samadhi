@@ -73,6 +73,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.dongyuwei.samadhi.R
 import io.github.dongyuwei.samadhi.folder.FolderScan
 import io.github.dongyuwei.samadhi.gate.UnlockGate
+import io.github.dongyuwei.samadhi.vault.SessionKeys
 import io.github.dongyuwei.samadhi.locks.AppInfo
 import io.github.dongyuwei.samadhi.locks.LockRecord
 import io.github.dongyuwei.samadhi.locks.LockType
@@ -473,18 +474,42 @@ fun PickDurationScreen(
   val busy by LocalBusyFlow.current.collectAsStateWithLifecycle()
   val show = LocalSnackbar.current
   val scope = rememberCoroutineScope()
-  var askPassword by remember { mutableStateOf(false) }
-  var encryptTarget by remember { mutableStateOf<LockRecord?>(null) }
+  val context = LocalContext.current
+  var askPassword by remember { mutableStateOf(false) }   // app and network: password only
+  var gateForFolder by remember { mutableStateOf(false) } // folder: the gate is the one confirmation
 
   val needsShizuku = type != LockType.FOLDER && shizuku != ShizukuState.READY
   val unlockAt = choice.unlockAt(now)?.coerceAtLeast(now + MIN_LOCK_MILLIS)
+
+  fun startFolderLock(keys: SessionKeys, at: Long) {
+    scope.launch {
+      try {
+        val uri = treeUri ?: return@launch
+        val lock = vm.createFolderLock(uri, at).getOrThrow()
+        vm.startEncrypt(lock, keys)
+        show(string(vm, R.string.result_encrypting))
+        onDone()
+      } catch (e: Exception) {
+        show(failureText(vm, e))
+      }
+    }
+  }
 
   SimplePage(
     title = stringResource(R.string.lock_this, lockKindLabel(kindOf(type))),
     onBack = onBack,
     primaryEnabled = unlockAt != null && !needsShizuku && !busy,
     primaryLabel = stringResource(R.string.lock),
-    onPrimary = { askPassword = true },
+    onPrimary = {
+      if (type == LockType.FOLDER) {
+        // A session opened earlier in this same stint is not asked for again.
+        val live = vm.liveSession()
+        val at = unlockAt
+        if (live != null && at != null) startFolderLock(live, at) else gateForFolder = true
+      } else {
+        askPassword = true
+      }
+    },
   ) {
     Text(targetLabel(type, apps, treeUri), style = MaterialTheme.typography.titleMedium)
     DurationChooser(type, choice, earliest = now + MIN_LOCK_MILLIS)
@@ -500,6 +525,8 @@ fun PickDurationScreen(
     if (needsShizuku) ShizukuRequired(vm, shizuku)
   }
 
+  // Apps and the network are locked with the password alone (an onlooker
+  // must not be able to lock somebody's phone).
   if (askPassword && unlockAt != null) {
     PasswordDialog(
       title = stringResource(R.string.confirm_with_password),
@@ -509,24 +536,25 @@ fun PickDurationScreen(
       onSubmit = { password ->
         val ok = passwordIsRight(vm, password)
         if (ok) {
-          scope.launch { createLock(vm, type, apps, treeUri, unlockAt, show, onEncrypt = { encryptTarget = it }, onDone = onDone) }
+          scope.launch { createLock(vm, type, apps, treeUri, unlockAt, show, onDone = onDone) }
         }
         ok
       },
     )
   }
 
-  // A folder lock is only real once its files are encrypted, and that needs the master key.
-  encryptTarget?.let { lock ->
+  // A folder lock is one gesture: the gate (password, then fingerprint) is
+  // the only confirmation, and on success the lock is created and its files
+  // start encrypting right away — the master key is why the gate is needed.
+  if (gateForFolder && unlockAt != null) {
     GateSheet(
       vm = vm,
-      onDismiss = { encryptTarget = null; onDone() },
+      onDismiss = { gateForFolder = false },
       onUnlocked = { keys ->
-        encryptTarget = null
-        vm.startEncrypt(lock, keys)
-        vm.endSession()
-        show(string(vm, R.string.result_encrypting))
-        onDone()
+        gateForFolder = false
+        // The session stays open: more locks or an "Encrypt now" within this
+        // stint reuse it. It ends by itself when the app goes to background.
+        startFolderLock(keys, unlockAt!!)
       },
     )
   }
@@ -539,7 +567,6 @@ private suspend fun createLock(
   treeUri: Uri?,
   unlockAt: Long,
   show: (String) -> Unit,
-  onEncrypt: (LockRecord) -> Unit,
   onDone: () -> Unit,
 ) {
   when (type) {
@@ -551,13 +578,8 @@ private suspend fun createLock(
       onSuccess = { show(string(vm, R.string.result_locked_network)); onDone() },
       onFailure = { show(failureText(vm, it)) },
     )
-    LockType.FOLDER -> {
-      val uri = treeUri ?: return
-      vm.createFolderLock(uri, unlockAt).fold(
-        onSuccess = { onEncrypt(it) },
-        onFailure = { show(failureText(vm, it)) },
-      )
-    }
+    // Reached only through the password dialog, never for folders.
+    LockType.FOLDER -> error("A folder lock is created behind the gate")
   }
 }
 

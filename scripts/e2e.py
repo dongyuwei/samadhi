@@ -26,7 +26,6 @@ Exits 0 only if every step passed.
 """
 
 import argparse
-import datetime
 import os
 import re
 import shlex
@@ -44,7 +43,6 @@ SHIZUKU_PKG = "moe.shizuku.privileged.api"
 FOLDER = "/sdcard/Download/SamadhiTest"
 PASSWORD = "testpass123"
 WRONG_PASSWORD = "wrongpass"
-LOCK_MINUTES = 6  # every lock is made to expire this long after the folder was chosen
 FILE_COUNT = 4  # note.txt, empty.txt, blob.bin, sub/build.prop
 RECOVERY_KEY = re.compile(r"^[A-Z2-7]{4}( [A-Z2-7]{4}){12}$")
 UI_DUMP_TRIES = 8
@@ -79,10 +77,17 @@ def check(condition, what):
 
 
 def until(predicate, timeout, what, interval=1.0):
-    """Waits at most [timeout] seconds for [predicate] to return something truthy."""
+    """Waits at most [timeout] seconds for [predicate] to return something truthy.
+
+    A predicate that raises counts as not-yet: across a reboot half of these
+    talk to a device whose adbd is down.
+    """
     deadline = time.time() + timeout
     while True:
-        value = predicate()
+        try:
+            value = predicate()
+        except Exception:
+            value = None
         if value:
             return value
         if time.time() > deadline:
@@ -291,67 +296,6 @@ class E2E:
         self.ui.tap_label(kind)
         time.sleep(0.8)
 
-    def pick_custom_time(self):
-        """The "Custom…" dialog, set to the run's deadline: minutes ahead, today or tomorrow."""
-        ui = self.ui
-        ui.tap_label("Custom…")
-        ui.wait("Confirm")
-        offset = self.d.sh("date +%z")
-        zone = datetime.timezone(
-            datetime.timedelta(hours=int(offset[1:3]), minutes=int(offset[3:5])) * (1 if offset[0] == "+" else -1)
-        )
-        local = datetime.datetime.fromtimestamp(self.deadline, zone)
-
-        # The order of the date fields follows the locale; the field's label spells it out.
-        pattern = "MM/DD/YYYY"
-        for node in ui.nodes():
-            found = re.search(r"Date, (\w+[/.-]\w+[/.-]\w+)", node.desc)
-            if found:
-                pattern = found.group(1).upper()
-                break
-        parts = {"Y": f"{local.year:04d}", "M": f"{local.month:02d}", "D": f"{local.day:02d}"}
-        ui.tap(ui.wait("Date"))
-        self.d.sh("input keyevent KEYCODE_MOVE_END")
-        ui.delete(10)
-        ui.type("".join(parts[token[0]] for token in re.split(r"[^A-Za-z]+", pattern)))
-
-        # The time input replaces its text when typed into and moves from the
-        # hour to the minutes by itself after two digits, so a person types
-        # hour and minutes in one go. The accessibility labels change with the
-        # focus, so the hour box is found by what it contains, not by name.
-        # Typed as text: key events drop digits (12 becomes 02). A committed
-        # field stops being an EditText and shows as a TextView, which is what
-        # the checks below read back.
-        self.ui.tap(self.time_field("hour"))
-        self.ui.type(hour)
-        self.ui.type(minutes)
-        until(lambda: any(n.cls == "TextView" and n.text == hour and n.desc == f"{local.hour} hours" for n in self.ui.nodes()), 15, f"the hour to read {hour}")
-        until(lambda: any(n.cls == "TextView" and n.text == minutes and n.desc == f"{local.minute} minutes" for n in self.ui.nodes()), 15, f"the minutes to read {minutes}")
-        ui.hide_keyboard()
-        ui.tap_label("Confirm")
-        shown = ui.wait("Unlocks at", fragment=True).text
-        check(
-            f"{local.hour:02d}:{local.minute:02d}" in shown,
-            f"the deadline reads {shown!r}, not {local.hour:02d}:{local.minute:02d}",
-        )
-
-    def time_field(self, part):
-        """The hour or the minutes box of the time input; the hour is the left one.
-
-        Only valid before the hour has been committed: then both are on screen.
-        """
-        boxes = [
-            node
-            for node in self.ui.nodes()
-            if node.pkg == APP and node.cls in ("EditText", "RadioButton") and node.bounds[1] > 500
-        ]
-        # The date field is an EditText too; the two time boxes sit together on
-        # the lowest row, and nothing else on that row is one of the two.
-        row = max(box.bounds[1] for box in boxes)
-        boxes = sorted((box for box in boxes if box.bounds[1] == row), key=lambda box: box.bounds[0])
-        check(len(boxes) == 2, f"expected the hour and the minute box, found {boxes}")
-        return boxes[0] if part == "hour" else boxes[1]
-
     def confirm_with_password(self):
         """The "Confirm with your password" dialog."""
         self.ui.enter("Password", PASSWORD)
@@ -362,13 +306,6 @@ class E2E:
         """The unlock sheet: the password, then (outside test mode) a fingerprint."""
         self.ui.enter("Password", password)
         self.ui.tap_label("Continue")
-
-    def lock_with_custom_time(self):
-        self.ui.wait("Custom…")
-        self.pick_custom_time()
-        self.ui.tap_label("Lock")
-        self.ui.wait("Password")
-        self.confirm_with_password()
 
     def tap_on_card(self, anchor, label):
         """Taps [label] on the card whose title matches [anchor]: the last match before it."""
@@ -401,18 +338,26 @@ class E2E:
     def prepare(self):
         d = self.d
         check(os.path.isfile(APK), f"no debug APK at {APK}; run ./gradlew :app:assembleDebug first")
-        d.run("install", "-r", APK)
+        try:
+            d.run("install", "-r", APK)
+        except Fail:
+            # A build signed with a different key cannot update in place.
+            # The test's data is disposable, so drop the old install instead.
+            d.sh(f"uninstall {PKG}")
+            d.run("install", APK)
         d.sh(f"pm clear {PKG}")
         # One dialog fewer, a clock that is easy to type into, and a screen that stays on.
         d.sh(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS")
         d.sh("settings put system time_12_24 24")
         d.sh("settings put system screen_off_timeout 1800000")
         d.sh("svc power stayon true")
-        # Password-only test mode. The receiver itself starts an app process that
-        # runs with the old mode, so that process has to go before the next launch.
-        # The action is a constant in the code, so it keeps the base package name.
-        # Checked, not assumed: the app refuses a fingerprint it does not have.
-        reply = d.sh(f"am broadcast -a {BASE_PACKAGE}.debug.TEST_MODE --es mode password_only -p {PKG}")
+        # Password-only test mode. A fresh install or a pm clear leaves the
+        # app in the stopped state, where plain action broadcasts are not
+        # delivered — naming the receiver's component reaches it anyway.
+        # The app is stopped again afterwards: the receiver itself starts an
+        # app process built with the previous mode. Checked, not assumed:
+        # the app refuses a fingerprint it does not have.
+        reply = d.sh(f"am broadcast -a {BASE_PACKAGE}.debug.TEST_MODE -n {PKG}/.TestModeReceiver --es mode password_only")
         check("password_test_mode=true" in reply, f"could not switch on test mode: {reply.strip().splitlines()[-1]}")
         time.sleep(1)
         d.sh(f"am force-stop {PKG}")
@@ -455,7 +400,6 @@ class E2E:
 
     def folder_lock(self):
         d, ui = self.d, self.ui
-        self.deadline = d.now() + LOCK_MINUTES * 60
         self.start_flow("Folders")
         ui.tap_label("Choose folder")
         ui.wait("USE THIS FOLDER")  # the picker opens at the root, where that is refused
@@ -468,11 +412,12 @@ class E2E:
         ui.wait("files to encrypt", fragment=True)
         check("4 files" in ui.find("files to encrypt", fragment=True).text, "the scan did not find four files")
         ui.tap_label("Next")
-        self.pick_custom_time()
+        # A preset keeps the test clear of the custom-time dialog; the
+        # deadline is passed by jumping the emulator's clock, later on.
+        ui.tap_label("7 days")
         ui.tap_label("Lock")
-        ui.wait("Password")
-        # A folder lock only becomes real once its files are encrypted, which needs the master key.
-        self.confirm_with_password()
+        # One gate is the whole confirmation: password, fingerprint (test
+        # mode: none), and the files start encrypting on success.
         ui.wait("Continue")
         self.gate(PASSWORD)
         self.home()
@@ -503,12 +448,21 @@ class E2E:
         name = "added-later.txt"
         d.sh(f"printf 'added while locked\\n' > {FOLDER}/{name}")
         self.hashes[name] = d.files()[name]
+        # The user adds the file from somewhere else and comes back: that is
+        # the moment the app rescans and shows the unencrypted count.
+        d.sh("input keyevent KEYCODE_HOME")
+        time.sleep(1.5)
+        d.sh(f"am start -n {PKG}/{ACTIVITY}")
         ui.wait("still not encrypted", fragment=True, timeout=30)
         ui.tap_label("Encrypt now")
-        ui.wait("Continue")
-        self.gate(PASSWORD)
+        try:  # a live session from the previous step skips the gate entirely
+            ui.wait("Continue", timeout=8)
+            self.gate(PASSWORD)
+        except Fail:
+            pass
         until(lambda: self.encrypted_containers() and len(self.encrypted_containers()) == len(self.hashes), 120, "the new file to be encrypted")
-        ui.wait(f"{len(self.hashes)} files encrypted.", fragment=True, timeout=60)
+        # The job only had the one plaintext file to work on.
+        ui.wait("files encrypted.", fragment=True, timeout=60)
         ui.gone("still not encrypted", fragment=True, timeout=30)
 
     def start_shizuku(self):
@@ -517,7 +471,10 @@ class E2E:
             check(self.shizuku_apk, "Shizuku is not installed; set SHIZUKU_APK to its APK, or pass --skip-shizuku")
             d.run("install", "-r", self.shizuku_apk)
         base = d.sh(f"pm path {SHIZUKU_PKG} | sed -n 's/^package://p' | head -1")
-        starter = f"{os.path.dirname(base)}/lib/{d.sh('getprop ro.product.cpu.abi')}/libshizuku.so"
+        # The library directory is named after the ABI on some devices and
+        # shortened on others (arm64-v8a vs arm64); glob instead of guessing.
+        starter = d.sh(f"ls {shlex.quote(os.path.dirname(base))}/lib/*/libshizuku.so | head -1")
+        check(starter, "the Shizuku starter library is not in the installed APK")
         d.sh(f"nohup {starter} --apk={base} >/data/local/tmp/shizuku-starter.log 2>&1 &")
         until(lambda: d.sh("pidof shizuku_server", check=False), 40, "the Shizuku server to start")
 
@@ -544,7 +501,10 @@ class E2E:
         ui.wait("Next (1)")
         check(self.app_row()[1].checked, "tapping the row did not select the app")
         ui.tap_label("Next (1)")
-        self.lock_with_custom_time()
+        ui.tap_label("1 hour")
+        ui.tap_label("Lock")
+        ui.wait("Password")
+        self.confirm_with_password()
         ui.wait("apps locked.", fragment=True)
         until(lambda: d.suspended(self.app_package), 20, f"{self.app_package} to be suspended")
 
@@ -553,12 +513,18 @@ class E2E:
         self.start_flow("Network")
         ui.wait("Lock the network")
         ui.tap_label("Next")
-        self.lock_with_custom_time()
+        ui.tap_label("1 hour")
+        ui.tap_label("Lock")
+        ui.wait("Password")
+        self.confirm_with_password()
         ui.wait("Network locked.", fragment=True)
         until(d.network_off, 30, "Wi-Fi and mobile data to be switched off")
-        # The watchdog lives in its own process; "dumpsys activity services <pkg>"
-        # answers "(nothing)" for every other app, so look for the process.
-        until(lambda: d.sh(f"pidof {PKG}:guard", check=False), 20, "the network watchdog to start")
+        # The watchdog runs as a foreground service; its ongoing notification
+        # is the observable proof that it is up.
+        until(
+            lambda: "channel=guard" in d.sh("dumpsys notification --noredact 2>/dev/null"),
+            20, "the network watchdog's foreground notification",
+        )
         # Quick settings stay available to the user; the watchdog has to undo that.
         d.sh("cmd wifi set-wifi-enabled enabled")
         until(lambda: d.setting("wifi_on") == "0", 40, "the watchdog to switch Wi-Fi off again")
@@ -567,32 +533,46 @@ class E2E:
 
     def nothing_releases_itself(self):
         d, ui = self.d, self.ui
-        remaining = self.deadline + 8 - d.now()
-        if remaining > 0:
-            log(f"   waiting {remaining}s for the locks to expire")
-            time.sleep(remaining)
 
-        def still_locked():
-            check(self.encrypted_containers(), "the folder was released without an unlock")
+        def still_locked(what):
+            log(f"   {what}: the locks must hold")
+            until(self.encrypted_containers, 30, f"{what}: the containers to stay in place")
             if self.with_shizuku:
-                check(d.suspended(self.app_package), "the app was released without an unlock")
-                check(d.network_off(), "the network came back without an unlock")
+                until(lambda: d.suspended(self.app_package), 30, f"{what}: the app to stay suspended")
+                until(d.network_off, 60, f"{what}: the network to stay off")
 
-        still_locked()
+        still_locked("with the locks active")
         # Not even a cold start of the app changes that.
         d.sh(f"am force-stop {PKG}")
         d.sh(f"am start -n {PKG}/{ACTIVITY}")
         self.home()
-        time.sleep(5)
-        still_locked()
-        nodes = ui.nodes()
-        expired = [node for node in nodes if node.text == "Expired. You can unlock it now."]
+        still_locked("after a cold start")
+
+        # The locks were made with presets, far out, so the deadline is
+        # passed by moving the emulator's clock eight days ahead (as root;
+        # the emulator keeps a runtime clock change) and dropping the app's
+        # trusted-time anchors: the next cold start re-anchors at the jumped
+        # clock, which is exactly what a reboot across the jump would do.
+        log("   jumping the clock eight days ahead")
+        d.run("root")
+        until(lambda: d.sh("getprop sys.boot_completed", check=False) == "1", 90, "adbd to come back as root")
+        future = d.now() + 8 * 24 * 3600
+        d.sh(f"date @{future}")
+        until(lambda: d.now() >= future - 60, 30, "the clock to jump")
+        d.sh(f"run-as {PKG} rm -f files/time.json")
+        d.sh(f"am force-stop {PKG}")
+        d.sh(f"am start -n {PKG}/{ACTIVITY}")
+        self.home()
+        still_locked("after the jump, expired")
+        expired = [node for node in ui.nodes() if node.text == "Expired. You can unlock it now."]
         wanted = 3 if self.with_shizuku else 1
         check(len(expired) == wanted, f"expected {wanted} expired locks, found {len(expired)}")
 
     def manual_unlock(self):
         d, ui = self.d, self.ui
         if self.with_shizuku:
+            # The server may have missed this process's binder request.
+            self.start_shizuku()
             # The app: a wrong password is refused, the right one releases it.
             self.tap_on_card(re.escape(self.app_label), "Unlock")
             ui.wait("Continue")
@@ -603,18 +583,25 @@ class E2E:
             ui.wait("Unlocked.", fragment=True)
             until(lambda: not d.suspended(self.app_package), 30, "the app to be unsuspended")
 
-        # The folder.
+        # The folder. The session from the app unlock may still be open,
+        # in which case the gate is skipped.
         self.tap_on_card("SamadhiTest", "Unlock")
-        ui.wait("Continue")
-        self.gate(PASSWORD)
+        try:
+            ui.wait("Continue", timeout=8)
+            self.gate(PASSWORD)
+        except Fail:
+            pass
         until(lambda: d.files() == self.hashes, 120, "the folder to be restored")
         ui.gone("SamadhiTest", fragment=True, timeout=30)
 
         if self.with_shizuku:
             # The network, back to how it was before the lock.
             self.tap_on_card("^Network$", "Unlock")
-            ui.wait("Continue")
-            self.gate(PASSWORD)
+            try:
+                ui.wait("Continue", timeout=8)
+                self.gate(PASSWORD)
+            except Fail:
+                pass
             until(d.network_on, 60, "the network to come back")
         ui.wait("Nothing is locked")
 

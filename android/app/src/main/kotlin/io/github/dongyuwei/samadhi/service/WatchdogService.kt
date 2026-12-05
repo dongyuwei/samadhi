@@ -12,6 +12,7 @@ import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import io.github.dongyuwei.samadhi.AppContainer
@@ -22,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -46,6 +48,9 @@ class WatchdogService : Service() {
 
   /** Switches bounce for a moment while they change; one delayed reaction covers the whole burst. */
   private val react = Runnable { enforce() }
+
+  /** The running [enforce] attempt; a new one supersedes it. */
+  private var enforceJob: kotlinx.coroutines.Job? = null
 
   private val observer = object : ContentObserver(handler) {
     override fun onChange(selfChange: Boolean) = poke()
@@ -91,6 +96,7 @@ class WatchdogService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     // The main process starts the service again whenever the locks change, so
     // this is also how the watchdog hears that the network lock is gone.
+    Log.i(TAG, "onStartCommand: enforcing")
     enforce()
     return START_STICKY
   }
@@ -98,6 +104,7 @@ class WatchdogService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onDestroy() {
+    Log.i(TAG, "onDestroy")
     if (observing) {
       contentResolver.unregisterContentObserver(observer)
       connectivity.unregisterNetworkCallback(networkCallback)
@@ -121,17 +128,35 @@ class WatchdogService : Service() {
    * is one small read per system event, and nothing at all while idle.
    */
   private fun enforce() {
-    scope.launch {
-      container.lockManager.store.reload()
-      if (container.networkLocker.currentLock() == null) {
-        stopSelf()
-        return@launch
+    enforceJob?.cancel()
+    enforceJob = scope.launch {
+      var backoff = INITIAL_BACKOFF_MS
+      while (isActive) {
+        container.lockManager.store.reload()
+        val lock = container.networkLocker.currentLock()
+        Log.i(TAG, "enforce: network lock ${if (lock != null) "present" else "gone"}")
+        if (lock == null) {
+          stopSelf()
+          return@launch
+        }
+        container.networkLocker.enforceOff()
+          .onSuccess {
+            Log.i(TAG, "enforce: both switches are off")
+            return@launch
+          }
+          .onFailure { Log.e(TAG, "enforce failed; retrying in ${backoff / 1000}s", it) }
+        // Shizuku may still be handing over its binder, or is simply down.
+        // While the lock exists the switches must end up off, so keep trying
+        // — more rarely and more gently each time.
+        kotlinx.coroutines.delay(backoff)
+        backoff = (backoff * 2).coerceAtMost(MAX_BACKOFF_MS)
       }
-      container.networkLocker.enforceOff()
     }
   }
 
   companion object {
+    private const val TAG = "SamadhiWatchdog"
+
     /**
      * Starts the watchdog, or tells a running one to look at the lock records
      * again: it enforces them, and stops itself when no network lock is left.
@@ -143,6 +168,8 @@ class WatchdogService : Service() {
 
     private const val NOTIFICATION_ID = 100
     private const val DEBOUNCE_MS = 400L
+    private const val INITIAL_BACKOFF_MS = 2_000L
+    private const val MAX_BACKOFF_MS = 60_000L
   }
 }
 

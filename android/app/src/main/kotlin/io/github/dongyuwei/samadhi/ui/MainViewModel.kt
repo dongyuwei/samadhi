@@ -134,6 +134,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   fun completeUnlock(cipher: Cipher): Result<SessionKeys> = c.gate.completeUnlock(cipher)
   fun endSession() = c.gate.endSession()
 
+  /**
+   * A session still open from earlier in this same foreground stint. Privileged
+   * operations reuse it instead of asking for password and fingerprint again;
+   * it dies the moment the app leaves the screen, so nothing is remembered
+   * between stints.
+   */
+  fun liveSession(): SessionKeys? = c.gate.currentSession()
+
   // ---- app locks -------------------------------------------------------------------
 
   /** Blocking and slow; call from Dispatchers.IO. */
