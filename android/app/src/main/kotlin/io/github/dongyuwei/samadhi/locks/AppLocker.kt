@@ -8,6 +8,7 @@ import io.github.dongyuwei.samadhi.shizuku.PrivilegedService
 import io.github.dongyuwei.samadhi.time.TrustedTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /** The system would not suspend these packages (protected apps, or not installed for this user). */
@@ -66,11 +67,19 @@ class AppLocker(
   /** Lifts the lock and removes the record. The caller has already passed the gate and the deadline. */
   suspend fun unlock(lock: LockRecord): Result<Unit> = guarded {
     require(lock.type == LockType.APP) { "Not an app lock" }
-    privileged.withService { service ->
-      val reply = service.unsuspend(lock.packageName!!, userId)
-      ensureOk(reply, "unsuspend ${lock.packageName}")
-      if (reply.getBoolean("suspended")) error("${lock.packageName} is still suspended")
+    // The unsuspend lands asynchronously; a busy package manager can still
+    // report the old state for a moment. Settle, then trust it.
+    var still = true
+    for (attempt in 1..10) {
+      privileged.withService { service ->
+        val reply = service.unsuspend(lock.packageName!!, userId)
+        ensureOk(reply, "unsuspend ${lock.packageName}")
+        still = reply.getBoolean("suspended")
+      }
+      if (!still) break
+      if (attempt < 10) delay(500)
     }
+    if (still) error("${lock.packageName} is still suspended")
     lockManager.remove(lock.id)
   }
 

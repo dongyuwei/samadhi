@@ -113,7 +113,7 @@ The test drives the real UI on an emulator with `adb` and `uiautomator`, in pass
 
 ```sh
 scripts/emulator.sh                        # boots a headless AVD (samadhi_test, API 36), once
-cd android && ./gradlew :app:assembleDebug && cd ..
+(cd android && ./gradlew :app:assembleDebug :locktarget:assembleDebug)
 SHIZUKU_APK=/path/to/shizuku.apk python3 scripts/e2e.py     # about 7 minutes
 adb -s emulator-5580 emu kill              # when done
 ```

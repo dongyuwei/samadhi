@@ -33,3 +33,4 @@ plugins {
 rootProject.name = "samadhi"
 
 include(":app")
+include(":locktarget")

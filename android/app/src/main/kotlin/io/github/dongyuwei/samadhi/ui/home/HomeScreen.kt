@@ -230,7 +230,10 @@ private suspend fun withGate(vm: MainViewModel, lock: LockRecord, action: GateAc
           val message = if (lock.type == LockType.NETWORK) R.string.result_network_restored else R.string.result_unlocked
           vm.unlockRecord(lock)
             .onSuccess { show(string(vm, message)) }
-            .onFailure { show(errorText(vm.getApplication(), it)) }
+            .onFailure {
+              Log.e(TAG, "unlock of ${lock.id} failed", it)
+              show(errorText(vm.getApplication(), it))
+            }
         }
       }
     }
