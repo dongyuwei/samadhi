@@ -12,6 +12,10 @@ set -eu
 
 PORT="${PORT:-5580}"
 DOWNLOAD_LIMIT="${DOWNLOAD_LIMIT:-15}"   # minutes, for the system image download
+BOOT_LIMIT="${BOOT_LIMIT:-10}"           # minutes, for booting
+# swiftshader renders in software, which is all a machine without a GPU has.
+# "indirect" was removed from newer emulators; the plain name works on both.
+GPU="${GPU:-swiftshader_indirect}"
 NAME=samadhi_test
 API="${API:-36}"
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
@@ -33,6 +37,13 @@ IMAGE="system-images;android-$API;google_apis;$ABI"
 for tool in "$EMU" "$ADB"; do
   [ -x "$tool" ] || { echo "Missing $tool: install the emulator and platform-tools with sdkmanager." >&2; exit 1; }
 done
+
+# What a boot depends on; printed because a failed boot on CI is otherwise a mystery.
+echo "SDK: $SDK"
+echo "sdkmanager: $SDKMANAGER"
+if [ "$(uname -s)" = "Linux" ]; then
+  [ -e /dev/kvm ] && echo "KVM: available" || echo "KVM: not available (the emulator will be very slow or fail to boot)"
+fi
 
 # Already up (from an earlier run): use it as it is.
 if [ "$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
@@ -60,19 +71,29 @@ fi
 
 # The log goes to /tmp so that a failed boot can still be read afterwards.
 nohup "$EMU" -avd "$NAME" -port "$PORT" -no-window -no-audio -no-boot-anim \
-  -no-snapshot -gpu swiftshader_indirect > "/tmp/$NAME-emulator.log" 2>&1 &
+  -no-snapshot -gpu "$GPU" -no-metrics > "/tmp/$NAME-emulator.log" 2>&1 &
+EMU_PID=$!
 
 echo "Booting $SERIAL (AVD $NAME, $IMAGE), log in /tmp/$NAME-emulator.log"
-"$ADB" -s "$SERIAL" wait-for-device
+"$EMU" -version 2>/dev/null | head -1
 
-# Bounded: give up after five minutes instead of waiting forever.
+# Bounded: give up after BOOT_LIMIT minutes instead of waiting forever. This
+# covers adb waiting for the device as well as the boot itself, neither of
+# which returns on its own when the emulator dies on start-up.
 tries=0
 until [ "$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do
-  tries=$((tries + 1))
-  if [ "$tries" -ge 150 ]; then
-    echo "The emulator did not boot within five minutes." >&2
+  if ! kill -0 "$EMU_PID" 2>/dev/null; then
+    echo "The emulator process exited. Its log:" >&2
+    cat "/tmp/$NAME-emulator.log" >&2
     exit 1
   fi
-  sleep 2
+  tries=$((tries + 1))
+  if [ "$tries" -ge "$((BOOT_LIMIT * 10))" ]; then
+    echo "The emulator did not boot within $BOOT_LIMIT minutes. Its log:" >&2
+    tail -60 "/tmp/$NAME-emulator.log" >&2
+    "$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>&1 | head -2 >&2
+    exit 1
+  fi
+  sleep 6
 done
 echo "Ready: $SERIAL"

@@ -1,18 +1,14 @@
-# Test the Android app and publish its APK to GitHub Releases.
+# Build the Android app and publish its APK to GitHub Releases.
 #
-# - Push to master, or a pull request: unit tests, then the app is driven
-#   through its flows on an emulator (scripts/e2e.py). The APK is only built
-#   and published when both pass. Every master push publishes to the rolling
-#   "pre-release".
+# - Push to master, or a pull request: unit tests, then a release build. On
+#   master the build is also published to the rolling "pre-release".
 # - Push a tag v*: the release build is attached to a GitHub Release.
 #
-# Optional repository secrets for release signing. Without them the APK is
-# debug-signed, which is fine to install, but a signed build cannot be
-# installed over it (or the other way round) without uninstalling first:
-#   SAMADHI_KEYSTORE_BASE64    base64 of the keystore file
-#   SAMADHI_KEYSTORE_PASSWORD  keystore password
-#   SAMADHI_KEY_ALIAS          key alias
-#   SAMADHI_KEY_PASSWORD       key password (defaults to the keystore password)
+# The emulator end-to-end test (scripts/e2e.py) is not run here: it needs a
+# booted emulator and about eight minutes, so it is a local gate instead.
+# Run it before pushing:
+#   scripts/emulator.sh && SHIZUKU_APK=... python3 scripts/e2e.py
+#
 name: Android
 
 on:
@@ -80,78 +76,10 @@ jobs:
           path: android/app/build/reports/tests/
           if-no-files-found: ignore
 
-  e2e:
-    name: End-to-end test on an emulator
-    needs: test
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Set up Gradle cache
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Enable KVM for the emulator
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      - name: Install the emulator and its system image
-        run: |
-          # sdkmanager is not on PATH on every runner image; find it.
-          SDKMANAGER="$(command -v sdkmanager || true)"
-          if [ -z "$SDKMANAGER" ]; then
-            SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -1 || true)"
-          fi
-          if [ -z "$SDKMANAGER" ]; then
-            echo "sdkmanager not found; ANDROID_HOME=$ANDROID_HOME" >&2
-            ls -la "$ANDROID_HOME" >&2 || true
-            exit 1
-          fi
-          echo "Using $SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" "emulator" "platform-tools" "platforms;android-36" "build-tools;36.0.0" \
-            "system-images;android-36;google_apis;x86_64" > /dev/null
-
-      - name: Boot the emulator
-        run: scripts/emulator.sh
-
-      - name: Build the debug APK
-        working-directory: android
-        run: ./gradlew --no-daemon :app:assembleDebug
-
-      # The app and network locks need the Shizuku manager on the device.
-      - name: Get Shizuku
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/shizuku.apk" \
-            https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku-v13.6.0.r1086.2650830c-release.apk
-          echo "6e273ab0e991c4e79bc8b1bbb9b9dd739ccac1a8712a541a214078886b7b790f  $RUNNER_TEMP/shizuku.apk" | sha256sum -c -
-
-      - name: Run the end-to-end test
-        env:
-          ANDROID_SERIAL: emulator-5580
-          SHIZUKU_APK: ${{ runner.temp }}/shizuku.apk
-        run: python3 scripts/e2e.py
-
-      - name: Upload what the test saw
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-failure
-          path: android/build/e2e/
-          if-no-files-found: ignore
 
   release:
     name: Build and publish the APK
-    needs: [test, e2e]
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

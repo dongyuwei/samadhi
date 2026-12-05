@@ -158,4 +158,4 @@ Battery is a hard constraint and the code is written to it. When you change anyt
 
 ### CI
 
-`.github/workflows/android.yml` runs on every push and pull request: unit tests, then the end-to-end test on a KVM emulator. The APK is only built and published when both pass. Every push to `master` publishes it to the rolling [pre-release](https://github.com/dongyuwei/samadhi/releases); pushing a `v*` tag creates a full GitHub Release with the APK and `SHA256SUMS`.
+`.github/workflows/android.yml` runs on every push and pull request: the unit tests, then a release build. The APK is only built and published when the tests pass. The end-to-end test is not run on CI — it needs a booted emulator and about eight minutes — so run it locally before pushing (see above). Every push to `master` publishes it to the rolling [pre-release](https://github.com/dongyuwei/samadhi/releases); pushing a `v*` tag creates a full GitHub Release with the APK and `SHA256SUMS`.

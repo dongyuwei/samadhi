@@ -449,23 +449,24 @@ Shizuku 未就绪时：展示原因、重试 / 允许按钮和官方启动指南
 
 模拟器由 `scripts/emulator.sh` 创建并后台启动（AVD `samadhi_test`，API 36，无窗口）；`ANDROID_SERIAL` 选择设备，`SHIZUKU_APK` 指向 Shizuku 管理器 APK。`--skip-shizuku` 只跑不依赖 Shizuku 的部分。
 
-**流程纪律**：每个步骤单测 + debug/release 构建通过后再 commit；E2E 通过后再 push。
+**流程纪律**：每个步骤单测 + debug/release 构建通过后再 commit；E2E 通过后再 push。CI 只跑单测和构建。
 
 ---
 
 ## 13. CI / CD
 
-`.github/workflows/android.yml`，参照 brook / dsvpn，三个作业：
+`.github/workflows/android.yml`，参照 brook / dsvpn，两个作业：
 
 | 作业 | 内容 | 触发 |
 |------|------|------|
 | `test` | JDK 17，`:app:testDebugUnitTest` | 全部 |
-| `e2e` | KVM 模拟器（API 36 x86_64）上跑 `scripts/emulator.sh` + `scripts/e2e.py`；Shizuku 从官方 Release 下载并校验 SHA-256 | 全部；失败则不构建、不发布 |
-| `release` | 构建 release APK → `android/dist/samadhi-<版本>.apk` + `SHA256SUMS` → artifact | `test` 与 `e2e` 都通过后 |
+| `release` | 构建 release APK → `android/dist/samadhi-<版本>.apk` + `SHA256SUMS` → artifact | `test` 通过后；失败则不构建、不发布 |
 
 - push 到 `master`：另把可移动的 `pre-release` tag 强制移到 HEAD，并发布预发布版（`softprops/action-gh-release@v2`）；
 - push `v*` tag：创建正式 GitHub Release 并附 APK 与 `SHA256SUMS`；
-- PR：单测 + E2E + 构建产物，不发布。
+- PR：单测 + 构建产物，不发布。
+
+**E2E 不在 CI 上跑**：它需要一台启动好的模拟器和约 8 分钟，而且 GitHub 的无头 runner 上模拟器未必能启动。E2E 是本地门禁：push 之前跑 `scripts/emulator.sh` + `scripts/e2e.py`（§12）。
 
 签名：有 `SAMADHI_KEYSTORE_BASE64 / _PASSWORD / _ALIAS / _KEY_PASSWORD` secret 时正式签名，否则使用 debug key（APK 始终可安装，但与正式签名版互相不能覆盖安装）。
 版本：tag 构建用 tag 名；master 用 `0.0.0-dev.<run_number>`。应用内「关于」显示 `tag-version-hash-date` 构建戳。
