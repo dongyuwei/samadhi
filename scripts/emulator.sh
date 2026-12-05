@@ -11,6 +11,7 @@
 set -eu
 
 PORT="${PORT:-5580}"
+DOWNLOAD_LIMIT="${DOWNLOAD_LIMIT:-15}"   # minutes, for the system image download
 NAME=samadhi_test
 API="${API:-36}"
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
@@ -41,9 +42,20 @@ fi
 
 if ! "$EMU" -list-avds | grep -qx "$NAME"; then
   [ -x "$SDKMANAGER" ] || { echo "sdkmanager not found: install Android Studio's command-line tools, or set ANDROID_HOME." >&2; exit 1; }
+  # The system image is well over a gigabyte. Progress goes to the log as it
+  # happens (one line in ten is plenty), and the whole thing is bounded: a
+  # download that stalls must fail, not hang.
+  echo "Downloading $IMAGE ... (bounded to $DOWNLOAD_LIMIT minutes)"
   yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-  "$SDKMANAGER" --install "$IMAGE" "platform-tools" "emulator" > /dev/null
-  echo no | "$AVDMANAGER" create avd --name "$NAME" --package "$IMAGE" --device pixel_6
+  # GNU timeout(1) is on every Linux; macOS has none, so there it is unbounded.
+  bounded() {
+    if command -v timeout > /dev/null 2>&1; then timeout "${DOWNLOAD_LIMIT}m" "$@"; else "$@"; fi
+  }
+  bounded "$SDKMANAGER" --install "$IMAGE" "platform-tools" "emulator" 2>&1 \
+    | tr '\r' '\n' | grep -vE '^\s*$' | awk 'NR % 10 == 1 || /Warning|Error|error|failed/' || true
+  "$EMU" -version > /dev/null 2>&1 || { echo "The emulator did not get installed." >&2; exit 1; }
+  echo "Creating the AVD $NAME ..."
+  echo no | "$AVDMANAGER" create avd --name "$NAME" --package "$IMAGE" --device pixel_6 2>&1 | grep -vE '^\s*$' | tail -5
 fi
 
 # The log goes to /tmp so that a failed boot can still be read afterwards.
