@@ -1,40 +1,44 @@
-# Build the Android app and publish its APK to GitHub Releases.
+# Build the Android app and publish one pre-release per commit.
 #
-# - Push to master, or a pull request: unit tests, then a release build. On
-#   master the build is also published to the rolling "pre-release".
-# - A stable release, either way:
-#     * Actions tab -> Android -> "Run workflow" -> type a version (1.2.0),
-#       or
-#     * git tag v1.2.0 && git push origin v1.2.0
-#   Both publish a GitHub Release with the APK and SHA256SUMS.
+# - Every push to master: unit tests, then a release build, published as a
+#   GitHub pre-release tagged build-<commit>. The notes list the commits
+#   since the previous release tag.
+# - Pull request: unit tests and a release build, nothing published.
+#
+# To make a commit a stable release, no rebuild and no new run is needed:
+# open that pre-release on GitHub, edit it, clear "Set as a pre-release"
+# and set "Set as the latest release". Rename the tag to v1.2.0 there if
+# you like a version number; the APK is the same either way.
 #
 # The emulator end-to-end test (scripts/e2e.py) is not run here: it needs a
 # booted emulator and about eight minutes, so it is a local gate instead.
 # Run it before pushing:
 #   scripts/emulator.sh && SHIZUKU_APK=... python3 scripts/e2e.py
 #
+# Optional repository secrets for release signing. Without them the APK is
+# debug-signed, which is fine to install, but a signed build cannot be
+# installed over it (or the other way round) without uninstalling first:
+#   SAMADHI_KEYSTORE_BASE64    base64 of the keystore file
+#   SAMADHI_KEYSTORE_PASSWORD  keystore password
+#   SAMADHI_KEY_ALIAS          key alias
+#   SAMADHI_KEY_PASSWORD       key password (defaults to the keystore password)
 name: Android
 
 on:
   push:
     branches: [master]
-    tags: ["v*"]
   pull_request:
     paths:
       - "android/**"
       - "scripts/**"
       - ".github/workflows/android.yml"
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Version to release, without the v (for example 1.2.0). Leave empty to only build."
-        required: false
-        type: string
 
 permissions:
-  contents: write # moving the pre-release tag and creating releases
+  contents: write # creating the pre-release and its tag
 
-# Never cancel a run half way: it may be in the middle of publishing.
+# Two runs at once could publish two commits in the wrong order, or race on
+# git state. Wait for the one in front instead of cancelling it half way.
 concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: false
@@ -85,15 +89,17 @@ jobs:
           path: android/app/build/reports/tests/
           if-no-files-found: ignore
 
-
   release:
-    name: Build and publish the APK
+    name: Build and publish
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      # The whole history, for the commit subjects in the release notes.
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -141,48 +147,25 @@ jobs:
             echo "SAMADHI_KEY_PASSWORD=${KEY_PASS:-$KEYSTORE_PASS}"
           } >> "$GITHUB_ENV"
 
-      # One place decides what this build is: a stable release (a v* tag was
-      # pushed, or a version was typed into "Run workflow") or a development
-      # build. Later steps only read VERSION, TAG and STABLE.
+      # One place decides what this build is. On master it is a pre-release
+      # of one commit, named after that commit; on a pull request it is
+      # nothing that gets published.
       - name: Decide the version
-        id: version
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -eu
-          stable=false
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-            TAG="$GITHUB_REF_NAME"
-            stable=true
-          elif [[ -n "${INPUT_VERSION// }" ]]; then
-            VERSION="$(echo "$INPUT_VERSION" | tr -d '[:space:]')"
-            VERSION="${VERSION#v}" # "v1.2.0" is an easy habit; accept it
-            TAG="v$VERSION"
-            stable=true
+          SHA="$(git rev-parse --short HEAD)"
+          if [[ "$GITHUB_REF" == "refs/heads/master" && "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
+            TAG="build-$SHA"
           else
-            VERSION="0.0.0-dev.$GITHUB_RUN_NUMBER"
             TAG=""
           fi
-          if [[ "$stable" == true ]]; then
-            # Same shape as the tag trigger, so both ways of releasing agree.
-            [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?$ ]] \
-              || { echo "::error::'$VERSION' is not a version. Use something like 1.2.0 or 1.2.0-beta.1"; exit 1; }
-            if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null 2>&1; then
-              if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-                echo "::error::The tag $TAG already exists. Bump the version, or delete the tag to re-release it."
-                exit 1
-              fi
-              # A tag that was moved: release wherever it points now.
-              echo "The tag $TAG already exists; the release will follow it."
-            fi
-          fi
+          VERSION="0.0.0-dev.$GITHUB_RUN_NUMBER+g$SHA"
           {
-            echo "VERSION=$VERSION"
+            echo "SHA=$SHA"
             echo "TAG=$TAG"
-            echo "STABLE=$stable"
+            echo "VERSION=$VERSION"
           } >> "$GITHUB_ENV"
-          echo "version=$VERSION tag=${TAG:-none} stable=$stable"
+          echo "version=$VERSION tag=${TAG:-none}"
 
       - name: Build the APK
         run: |
@@ -190,7 +173,7 @@ jobs:
           ./gradlew --no-daemon :app:assembleRelease \
             -PversionName="$VERSION" -PversionCode="$GITHUB_RUN_NUMBER" \
             -PgitTag="$TAG" \
-            -PgitHash="$(git rev-parse --short HEAD)" \
+            -PgitHash="$SHA" \
             -PbuildDate="$(date -u +%Y%m%d)"
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/samadhi-$VERSION.apk"
@@ -206,47 +189,47 @@ jobs:
             android/dist/SHA256SUMS
           if-no-files-found: error
 
-      # Rolling pre-release on every master push: the movable `pre-release`
-      # tag is force-moved to HEAD and the release assets are replaced.
-      # It does not match the v* tag trigger, so there is no workflow loop.
-      - name: Roll the pre-release tag
-        if: github.ref == 'refs/heads/master' && github.event_name == 'push'
+      # One pre-release per commit, so each is a separate release that can be
+      # promoted on GitHub on its own. Commit subjects since the previous
+      # release tag become the notes (this commit's own tag is skipped, so a
+      # re-run does not shrink the range to nothing). An existing release for
+      # this commit, from a re-run, is replaced together with its tag.
+      - name: Publish the pre-release
+        if: env.TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f pre-release "$GITHUB_SHA"
-          git push origin pre-release --force
+          set -euo pipefail
+          APK="$(ls android/dist/*.apk)"
+          SUBJECT="$(git log -1 --pretty=format:'%s' HEAD)"
+          TITLE="${SUBJECT:-Automated build ${SHA}}"
 
-      - name: Publish the rolling pre-release
-        if: github.ref == 'refs/heads/master' && github.event_name == 'push'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: pre-release
-          name: Pre-release (master)
-          prerelease: true
-          make_latest: false
-          body: |
-            Automated build from master @ ${{ github.sha }}
+          RANGE="HEAD"
+          for t in $(git tag --sort=-creatordate); do
+            if [ "$t" != "$TAG" ]; then RANGE="${t}..HEAD"; break; fi
+          done
+          CHANGELOG="$(git log --pretty=format:'- %s' "$RANGE" | head -n 30)"
 
-            App and network locks need Shizuku, started from a computer through adb.
-          files: |
-            android/dist/*.apk
-            android/dist/SHA256SUMS
+          NOTES="Pre-release built from commit ${SHA} (${VERSION}).
 
-      # A stable release. With a typed version the tag does not exist yet;
-      # the action creates it at the commit this workflow ran on, then pushes it.
-      - name: Publish the stable release
-        if: env.STABLE == 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.TAG }}
-          name: samādhi ${{ env.VERSION }}
-          make_latest: true
-          generate_release_notes: true
-          body: |
-            ${{ github.event_name == 'workflow_dispatch' && format('Released from {0} at {1}.', github.ref_name, github.sha) || '' }}
+          App and network locks need Shizuku, started from a computer through adb.
 
-            App and network locks need Shizuku, started from a computer through adb.
-          files: |
-            android/dist/*.apk
-            android/dist/SHA256SUMS
+          To publish this as a stable release: edit this release, clear \"Set as a pre-release\" and set \"Set as the latest release\"."
+          if [ -n "$CHANGELOG" ]; then
+            NOTES="$(printf '%s\n\n%s' "$NOTES" "$CHANGELOG")"
+          fi
+
+          if gh release view "$TAG" --json tagName >/dev/null 2>&1; then
+            gh release delete "$TAG" --yes --cleanup-tag
+          fi
+
+          gh release create "$TAG" "$APK" android/dist/SHA256SUMS \
+            --title "$TITLE" \
+            --notes "$NOTES" \
+            --prerelease
+
+      - name: Say where it is
+        if: env.TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release view "$TAG" --json url,assets --jq '"Published " + .url, (.assets[] | "  " + .name + "  " + (.size|tostring) + " bytes")'

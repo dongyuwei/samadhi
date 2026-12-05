@@ -455,27 +455,23 @@ Shizuku 未就绪时：展示原因、重试 / 允许按钮和官方启动指南
 
 ## 13. CI / CD
 
-`.github/workflows/android.yml`，参照 brook / dsvpn，两个作业：
+`.github/workflows/android.yml`，两个作业：
 
 | 作业 | 内容 | 触发 |
 |------|------|------|
 | `test` | JDK 17，`:app:testDebugUnitTest` | 全部 |
 | `release` | 构建 release APK → `android/dist/samadhi-<版本>.apk` + `SHA256SUMS` → artifact | `test` 通过后；失败则不构建、不发布 |
 
-- push 到 `master`：另把可移动的 `pre-release` tag 强制移到 HEAD，并发布预发布版（`softprops/action-gh-release@v2`）；
-- **正式版只由人触发**，两种方式等价：
-  1. 在 Actions 页面手工运行工作流（`workflow_dispatch`）并填写版本号（如 `1.2.0`）；
-  2. `git tag v1.2.0 && git push origin v1.2.0`。
-
-  两者都会在该提交上创建 `v<版本>` tag，并发布正式 GitHub Release（附 APK 与 `SHA256SUMS`，标记为 latest）。
-- 版本号在构建之前统一判定（`Decide the version` 步骤）：tag 触发取 tag 名；手工触发取输入（去掉首尾空白与前导 `v`）；其余为开发版 `0.0.0-dev.<run_number>`。版本号须形如 `1.2.0` 或 `1.2.0-beta.1`；手工输入的版本若 tag 已存在则直接失败，避免覆盖已发布的版本。
-- 手工运行但不填版本号：只构建，不发布。
+- **每个 master 提交一个预发布版**（参照 hallelujah_im 的 `ci.yml`）：push 到 `master` 且单测通过后，用 `gh release create --prerelease` 发布一个 tag 为 `build-<短哈希>` 的 GitHub Release，标题为该提交的标题，说明里列出上一个发布 tag 以来的提交。每个提交的预发布版是彼此独立的 Release，因此可以单独转正。
+- **转正式版不需要重新构建、也不需要再跑工作流**：在 GitHub 上打开该预发布版 → Edit → 取消勾选 *Set as a pre-release* → 勾选 *Set as the latest release* → Update。APK 就是 CI 从该提交构建并测过的那一个。想带版本号的话，在同一个对话框里把 tag 改名为 `v1.2.0`。
+- 重跑同一提交的工作流时，先删除该提交已有的 Release 及其 tag（`gh release delete --cleanup-tag`）再创建，不会留下重复的发布；变更范围会跳过自己的 tag，所以重跑不会让说明变成空的。
 - PR：单测 + 构建产物，不发布。
+- 手工运行（`workflow_dispatch`）与 push 等价：在 `master` 上运行即发布该提交的预发布版。
 
 **E2E 不在 CI 上跑**：它需要一台启动好的模拟器和约 8 分钟，而且 GitHub 的无头 runner 上模拟器未必能启动。E2E 是本地门禁：push 之前跑 `scripts/emulator.sh` + `scripts/e2e.py`（§12）。
 
 签名：有 `SAMADHI_KEYSTORE_BASE64 / _PASSWORD / _ALIAS / _KEY_PASSWORD` secret 时正式签名，否则使用 debug key（APK 始终可安装，但与正式签名版互相不能覆盖安装）。
-版本：正式版用 tag 名或输入的版本号；开发版用 `0.0.0-dev.<run_number>`。应用内「关于」显示 `tag-version-hash-date` 构建戳。
+版本：`0.0.0-dev.<run_number>+g<短哈希>`（SemVer 构建元数据），文件名 `samadhi-<版本>.apk`。应用内「关于」显示 `tag-version-hash-date` 构建戳。
 
 ---
 
