@@ -1,0 +1,237 @@
+# Test the Android app and publish its APK to GitHub Releases.
+#
+# - Push to master, or a pull request: unit tests, then the app is driven
+#   through its flows on an emulator (scripts/e2e.py). The APK is only built
+#   and published when both pass. Every master push publishes to the rolling
+#   "pre-release".
+# - Push a tag v*: the release build is attached to a GitHub Release.
+#
+# Optional repository secrets for release signing. Without them the APK is
+# debug-signed, which is fine to install, but a signed build cannot be
+# installed over it (or the other way round) without uninstalling first:
+#   SAMADHI_KEYSTORE_BASE64    base64 of the keystore file
+#   SAMADHI_KEYSTORE_PASSWORD  keystore password
+#   SAMADHI_KEY_ALIAS          key alias
+#   SAMADHI_KEY_PASSWORD       key password (defaults to the keystore password)
+name: Android
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "android/**"
+      - "scripts/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write # moving the pre-release tag and creating releases
+
+# Never cancel a run half way: it may be in the middle of publishing.
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install the Android SDK pieces the build needs
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      - name: Unit tests
+        working-directory: android
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
+      - name: Upload the test report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: android/app/build/reports/tests/
+          if-no-files-found: ignore
+
+  e2e:
+    name: End-to-end test on an emulator
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install the emulator and its system image
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "emulator" "platform-tools" "platforms;android-36" "build-tools;36.0.0" \
+            "system-images;android-36;google_apis;x86_64" > /dev/null
+
+      - name: Boot the emulator
+        run: scripts/emulator.sh
+
+      - name: Build the debug APK
+        working-directory: android
+        run: ./gradlew --no-daemon :app:assembleDebug
+
+      # The app and network locks need the Shizuku manager on the device.
+      - name: Get Shizuku
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/shizuku.apk" \
+            https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku-v13.6.0.r1086.2650830c-release.apk
+          echo "6e273ab0e991c4e79bc8b1bbb9b9dd739ccac1a8712a541a214078886b7b790f  $RUNNER_TEMP/shizuku.apk" | sha256sum -c -
+
+      - name: Run the end-to-end test
+        env:
+          ANDROID_SERIAL: emulator-5580
+          SHIZUKU_APK: ${{ runner.temp }}/shizuku.apk
+        run: python3 scripts/e2e.py
+
+      - name: Upload what the test saw
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failure
+          path: android/build/e2e/
+          if-no-files-found: ignore
+
+  release:
+    name: Build and publish the APK
+    needs: [test, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install the Android SDK pieces the build needs
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      # The secrets context is not allowed in step-level if-expressions, so
+      # guard inside the script with values passed through env instead.
+      - name: Decode signing keystore (if configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.SAMADHI_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.SAMADHI_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SAMADHI_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.SAMADHI_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "No signing secrets configured; the APK will be debug-signed."
+            exit 0
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          {
+            echo "SAMADHI_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore"
+            echo "SAMADHI_KEYSTORE_PASSWORD=$KEYSTORE_PASS"
+            echo "SAMADHI_KEY_ALIAS=$KEY_ALIAS"
+            echo "SAMADHI_KEY_PASSWORD=${KEY_PASS:-$KEYSTORE_PASS}"
+          } >> "$GITHUB_ENV"
+
+      - name: Build the APK
+        run: |
+          cd android
+          if [[ "$GITHUB_REF_NAME" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            GIT_TAG="$GITHUB_REF_NAME"
+          else
+            VERSION="0.0.0-dev.$GITHUB_RUN_NUMBER"
+            GIT_TAG=""
+          fi
+          ./gradlew --no-daemon :app:assembleRelease \
+            -PversionName="$VERSION" -PversionCode="$GITHUB_RUN_NUMBER" \
+            -PgitTag="$GIT_TAG" \
+            -PgitHash="$(git rev-parse --short HEAD)" \
+            -PbuildDate="$(date -u +%Y%m%d)"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/samadhi-$VERSION.apk"
+          (cd dist && shasum -a 256 ./*.apk > SHA256SUMS)
+          ls -lh dist/
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: samadhi-apk
+          path: |
+            android/dist/*.apk
+            android/dist/SHA256SUMS
+          if-no-files-found: error
+
+      # Rolling pre-release on every master push: the movable `pre-release`
+      # tag is force-moved to HEAD and the release assets are replaced.
+      # It does not match the v* tag trigger, so there is no workflow loop.
+      - name: Roll the pre-release tag
+        if: github.ref == 'refs/heads/master' && github.event_name == 'push'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f pre-release "$GITHUB_SHA"
+          git push origin pre-release --force
+
+      - name: Publish the rolling pre-release
+        if: github.ref == 'refs/heads/master' && github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: pre-release
+          name: Pre-release (master)
+          prerelease: true
+          make_latest: false
+          body: |
+            Automated build from master @ ${{ github.sha }}
+
+            App and network locks need Shizuku, started from a computer through adb.
+          files: |
+            android/dist/*.apk
+            android/dist/SHA256SUMS
+
+      - name: Create the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            android/dist/*.apk
+            android/dist/SHA256SUMS
+          generate_release_notes: true

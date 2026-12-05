@@ -52,7 +52,8 @@ class SoftwareTestKeys : BiometricKeyProvider {
 
 /**
  * `adb shell am broadcast -a io.github.dongyuwei.samadhi.debug.TEST_MODE --es mode password_only`
- * (or `--es mode off`). Takes effect the next time the app process starts.
+ * (or `--es mode off`), then `adb shell am force-stop io.github.dongyuwei.samadhi`:
+ * the receiver itself runs in an app process that was started with the old mode.
  * Debug builds only; the release manifest declares no such receiver.
  */
 class TestModeReceiver : android.content.BroadcastReceiver() {
