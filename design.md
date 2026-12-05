@@ -463,8 +463,9 @@ Shizuku 未就绪时：展示原因、重试 / 允许按钮和官方启动指南
 | `release` | 构建 release APK → `android/dist/samadhi-<版本>.apk` + `SHA256SUMS` → artifact | `test` 通过后；失败则不构建、不发布 |
 
 - **每个 master 提交一个预发布版**（参照 hallelujah_im 的 `ci.yml`）：push 到 `master` 且单测通过后，用 `gh release create --prerelease` 发布一个 GitHub Release，标题为 `<版本>: <提交标题>`，说明里列出上一个发布 tag 以来的提交。每个提交的预发布版是彼此独立的 Release，因此可以单独转正。
-- **tag 必须是版本号**（`v0.0.<run_number>`），不能用 `build-<短哈希>`：GitHub 只对"看起来像版本"的 tag 提供 *Set as the latest release* 选项，其它 tag 的 Release label 只有 None / Pre-release 两项。提交哈希写在标题之外的发布说明里（版本号靠 `run_number` 递增，所以越新的构建版本号越大，可以作为 latest）。
+- tag 是 `v0.0.<run_number>`（靠运行序号递增），提交哈希写在标题与发布说明里。（hallelujah_im 用的是 `build-<短哈希>`；tag 的形式对能否转正没有影响——这一点曾判断错误，见决策记录。）
 - **转正式版不需要重新构建、也不需要再跑工作流**：在 GitHub 上打开该预发布版 → Edit → Release label 选 *Set as the latest release* → Update。APK 就是 CI 从该提交构建并测过的那一个。
+- **Release label 里的 *Set as the latest release* 选项，只在仓库已经有一个正式版时出现**；仓库里全是预发布版时只有 None / Pre-release 两项，而且选 None 不会落地。所以**第一个正式版不能从编辑页创建**，要用 API（`PATCH /releases/{id}`，`prerelease=false`、`make_latest=true`）或 `gh release edit <tag> --latest`。之后就可以在页面上操作。本仓库的第一个正式版 `v0.0.6` 就是这样发布的。
 - 重跑同一次运行时，先删除该版本已有的 Release 及其 tag（`gh release delete --cleanup-tag`）再创建，不会留下重复的发布；变更范围按版本号排序（`--sort=-v:refname`）并跳过自己的 tag，所以重跑不会让说明变成空的。
 - PR：单测 + 构建产物，不发布。
 - 手工运行（`workflow_dispatch`）与 push 等价：在 `master` 上运行即发布该提交的预发布版。
@@ -557,3 +558,5 @@ samadhi/
 | Setup 向导在用户确认保存恢复密钥之后才落盘 | 否则进程一旦被杀，恢复密钥就永远丢失，而保险库已经存在 |
 | 只用系统命令（`cmd`），不反射 binder | `cmd` 是原生二进制，跨版本稳定且不拉起 JVM；反射签名随版本变化 |
 | 界面时钟只在文本会变化时唤醒 | 每秒重组既费电又没有必要；倒计时按分钟显示 |
+| 每个 master 提交发一个预发布版，正式版由人在 GitHub 上转正 | 发布是自动的，转正是一次有意的操作；转正不重新构建，用户装的就是 CI 测过的那个 APK |
+| 曾判断"预发布版的 tag 必须是版本号才能转正"，**这是错的** | hallelujah_im 用 `build-<哈希>` 也能转正。真正的原因是仓库当时没有正式版，编辑页不显示 Latest 选项 |
