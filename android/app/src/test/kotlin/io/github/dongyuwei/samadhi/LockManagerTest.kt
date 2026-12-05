@@ -44,6 +44,43 @@ class LockManagerTest {
     appLabel = "知乎",
   )
 
+  private fun networkLock() = LockRecord(
+    id = "net",
+    type = LockType.NETWORK,
+    createdAt = time.now(),
+    lockedUntil = time.now() + 60_000,
+    displayName = "network",
+  )
+
+  @Test
+  fun everyChangeToTheLocksIsReportedToTheOtherProcess() {
+    val heard = ArrayList<List<String>>()
+    lockStore.onLocksChanged = { locks -> heard.add(locks.map { it.id }) }
+
+    manager.add(networkLock())
+    manager.add(appLock())
+    manager.remove("net")
+    manager.mutate { state -> state.copy(passwordFailures = 3) } // the locks did not change
+    manager.extend("zhihu", time.now() + 120_000)
+    lockStore.wipe()
+
+    // The watchdog runs in another process and only learns of changes this way.
+    assertEquals(listOf(listOf("net"), listOf("net", "zhihu"), listOf("zhihu"), listOf("zhihu"), emptyList()), heard)
+  }
+
+  @Test
+  fun aSecondProcessSeesAWriteOnlyAfterReloading() {
+    // Two LockStores on one file, as in the main and the :guard process.
+    val other = LockManager(LockStore(SignedFile(file, TestMac(), LockStoreFile.serializer())), time)
+    manager.add(networkLock())
+
+    // A snapshot taken at start-up does not learn of the write by itself...
+    assertTrue(other.locks().isEmpty())
+    // ...which is why the watchdog reloads on every wake-up.
+    other.store.reload()
+    assertEquals(listOf("net"), other.locks().map { it.id })
+  }
+
   @Test
   fun addAndQuery() {
     manager.add(appLock())

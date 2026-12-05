@@ -19,6 +19,14 @@ class LockStore(private val signed: SignedFile<LockStoreFile>) {
   val flow: StateFlow<LockStoreFile> get() = source.flow
   val tampered: Boolean get() = tamperFlag.value
 
+  /**
+   * Told after every write, with the locks as they are now. The watchdog runs
+   * in another process and keeps no live copy of the file, so it has to hear
+   * about changes; it then re-reads them and enforces, or stops. Set by the
+   * main process only.
+   */
+  var onLocksChanged: ((List<LockRecord>) -> Unit)? = null
+
   init {
     reload()
   }
@@ -36,18 +44,22 @@ class LockStore(private val signed: SignedFile<LockStoreFile>) {
   fun current(): LockStoreFile = source.value
 
   /** Forgets every lock and the signed file they lived in. */
-  fun wipe() = synchronized(mutex) {
+  fun wipe(): Unit = synchronized(mutex) {
+    val hadLocks = source.value.locks.isNotEmpty()
     signed.delete()
     source.set(LockStoreFile())
     tamperFlag.set(false)
+    if (hadLocks) onLocksChanged?.invoke(emptyList())
   }
 
   /** Applies [transform] and persists the result atomically. */
   fun update(transform: (LockStoreFile) -> LockStoreFile): LockStoreFile = synchronized(mutex) {
     if (tamperFlag.value) throw TamperedException("Lock store is tampered")
+    val before = source.value.locks
     val next = transform(source.value)
     signed.save(next)
     source.set(next)
+    if (next.locks != before) onLocksChanged?.invoke(next.locks)
     next
   }
 }

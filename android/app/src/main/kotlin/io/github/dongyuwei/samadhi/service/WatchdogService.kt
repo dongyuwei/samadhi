@@ -22,8 +22,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -84,12 +82,6 @@ class WatchdogService : Service() {
     connectivity.registerDefaultNetworkCallback(networkCallback)
     observing = true
 
-    scope.launch {
-      container.lockManager.flow
-        .map { locks -> locks.locks.none { it.type == io.github.dongyuwei.samadhi.locks.LockType.NETWORK } }
-        .distinctUntilChanged()
-        .collect { noneLeft -> if (noneLeft) stopSelf() }
-    }
     // Shizuku coming back (it does not survive a reboot) is the moment to enforce again.
     scope.launch {
       container.privileged.state.collect { state -> if (state == ShizukuState.READY) enforce() }
@@ -97,6 +89,8 @@ class WatchdogService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    // The main process starts the service again whenever the locks change, so
+    // this is also how the watchdog hears that the network lock is gone.
     enforce()
     return START_STICKY
   }
@@ -118,12 +112,31 @@ class WatchdogService : Service() {
     handler.postDelayed(react, DEBOUNCE_MS)
   }
 
+  /**
+   * Applies the network lock if there still is one, and stops otherwise.
+   *
+   * This process keeps no live copy of the lock records: the main process
+   * writes them, and a snapshot taken at start-up would never learn that the
+   * lock was unlocked. So every wake-up re-reads the signed file first. That
+   * is one small read per system event, and nothing at all while idle.
+   */
   private fun enforce() {
-    scope.launch { container.networkLocker.enforceOff() }
+    scope.launch {
+      container.lockManager.store.reload()
+      if (container.networkLocker.currentLock() == null) {
+        stopSelf()
+        return@launch
+      }
+      container.networkLocker.enforceOff()
+    }
   }
 
   companion object {
-    /** Starts the watchdog. Call whenever a network lock comes into existence. */
+    /**
+     * Starts the watchdog, or tells a running one to look at the lock records
+     * again: it enforces them, and stops itself when no network lock is left.
+     * The main process calls this whenever the lock records change.
+     */
     fun start(context: Context) {
       context.startForegroundService(Intent(context, WatchdogService::class.java))
     }
@@ -142,6 +155,9 @@ class BootReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
     val container = (context.applicationContext as SamadhiApp).container
+    // This process may have been started earlier for something else, so do not
+    // trust its copy of the lock records.
+    container.lockManager.store.reload()
     if (container.networkLocker.currentLock() != null) WatchdogService.start(context)
   }
 }
