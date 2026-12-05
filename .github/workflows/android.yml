@@ -1,10 +1,8 @@
 # Build the Android app and publish one pre-release per commit.
 #
 # - Every push to master: unit tests, then a release build, published as a
-#   GitHub pre-release. The tag is a version (v0.0.<run>) so that GitHub
-#   accepts it as a release that can be marked "latest"; the commit is named
-#   in the title and in the version's build metadata. The notes list the
-#   commits since the previous release tag.
+#   GitHub pre-release tagged v0.0.<run>. The title and notes name the commit;
+#   the notes also list the commits since the previous release tag.
 # - Pull request: unit tests and a release build, nothing published.
 #
 # To make a commit a stable release, no rebuild and no new run is needed:
@@ -211,9 +209,7 @@ jobs:
 
           NOTES="Pre-release built from commit ${SHA}.
 
-          App and network locks need Shizuku, started from a computer through adb.
-
-          To publish this as a stable release: edit this release and choose \"Set as the latest release\"."
+          App and network locks need Shizuku, started from a computer through adb."
           if [ -n "$CHANGELOG" ]; then
             NOTES="$(printf '%s\n\n%s' "$NOTES" "$CHANGELOG")"
           fi
