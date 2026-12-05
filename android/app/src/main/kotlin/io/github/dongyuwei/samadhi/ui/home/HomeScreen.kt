@@ -50,7 +50,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.dongyuwei.samadhi.R
-import io.github.dongyuwei.samadhi.debug.DebugSupport
 import io.github.dongyuwei.samadhi.locks.FolderJobState
 import io.github.dongyuwei.samadhi.folder.FolderProgress
 import io.github.dongyuwei.samadhi.locks.LockRecord
@@ -70,6 +69,7 @@ import io.github.dongyuwei.samadhi.ui.fileCount
 import io.github.dongyuwei.samadhi.ui.formatDateTime
 import io.github.dongyuwei.samadhi.ui.lockKindLabel
 import io.github.dongyuwei.samadhi.vault.SessionKeys
+import io.github.dongyuwei.samadhi.vault.VaultMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -138,7 +138,8 @@ fun HomeScreen(vm: MainViewModel, onOpen: (Screen) -> Unit) {
       contentPadding = PaddingValues(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      if (DebugSupport.AVAILABLE && vm.c.prefs.passwordTestMode) item { TestModeBanner() }
+      // Read the keys actually in use, not the preference: that only applies after a process restart.
+    if (vm.c.biometricKeys.mode == VaultMode.SOFTWARE_TEST) item { TestModeBanner() }
       if (!vm.time().isWallClockTrusted()) item { ClockWarning() }
       if (needsShizuku && shizuku != ShizukuState.READY) item { ShizukuBanner(vm, shizuku) }
       if (locks.locks.isEmpty()) item { EmptyState() }

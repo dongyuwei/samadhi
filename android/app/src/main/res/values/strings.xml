@@ -80,7 +80,7 @@
     <string name="encrypt_now">Encrypt now</string>
     <string name="countdown_days">%1$dd %2$dh %3$dm</string>
     <string name="countdown_hours">%1$dh %2$dm</string>
-    <string name="countdown_minutes">%1$dm %2$ds</string>
+    <string name="countdown_minutes">%1$dm</string>
     <string name="file_one">1 file</string>
     <string name="file_many">%1$d files</string>
     <string name="size_with_unit">%1$s %2$s</string>
@@ -121,7 +121,6 @@
     <string name="duration_3h">3 hours</string>
     <string name="duration_6h">6 hours</string>
     <string name="duration_12h">12 hours</string>
-    <string name="duration_1d">1 day</string>
     <string name="duration_nd">%1$d days</string>
     <string name="duration_custom">Custom…</string>
     <string name="duration_in_past">Pick a time in the future</string>

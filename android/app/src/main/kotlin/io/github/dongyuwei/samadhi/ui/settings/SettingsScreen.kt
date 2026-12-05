@@ -163,7 +163,7 @@ private fun ShizukuStatus(vm: MainViewModel, state: ShizukuState) {
         Text(text, style = MaterialTheme.typography.bodyLarge)
       }
       Text(stringResource(R.string.shizuku_explain), style = MaterialTheme.typography.bodySmall)
-      if (state != ShizukuState.READY) ShizukuRequired(vm, state)
+      if (state != ShizukuState.READY) ShizukuRequired(vm, state, message = false)
       if (state == ShizukuState.READY) {
         TextButton(onClick = { openUrl(context, "https://github.com/RikkaApps/Shizuku") }) { Text(stringResource(R.string.shizuku_project)) }
       }
@@ -270,7 +270,7 @@ private fun ShowRecoveryDialog(vm: MainViewModel, keys: SessionKeys, onClose: ()
         Text(stringResource(R.string.setup_recovery_body), style = MaterialTheme.typography.bodySmall)
         SelectionContainer {
           Text(
-            text?.chunked(4)?.joinToString("  ") ?: "…",
+            text?.replace('-', ' ') ?: "…",
             style = MaterialTheme.typography.titleMedium,
             fontFamily = FontFamily.Monospace,
           )

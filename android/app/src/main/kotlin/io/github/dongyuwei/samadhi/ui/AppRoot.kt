@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -55,7 +56,8 @@ fun AppRoot(vm: MainViewModel) {
   val showMessage: (String) -> Unit = { message ->
     scope.launch {
       snackbar.currentSnackbarData?.dismiss()
-      snackbar.showSnackbar(message)
+      // Results such as "4 files encrypted" are what the user did this for; give them time to read it.
+      snackbar.showSnackbar(message, duration = SnackbarDuration.Long)
     }
   }
   val back: () -> Unit = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }

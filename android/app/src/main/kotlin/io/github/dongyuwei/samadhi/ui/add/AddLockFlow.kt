@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -31,6 +32,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DisplayMode
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -42,7 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimeInput
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
@@ -63,6 +65,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
@@ -88,6 +91,7 @@ import io.github.dongyuwei.samadhi.ui.lockKindLabel
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZoneOffset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -121,13 +125,11 @@ internal fun kindOf(type: LockType): LockKind = when (type) {
 
 private class Preset(val labelRes: Int, val millis: Long, val labelArg: Long? = null)
 
-/** Presets (design.md §9.5): short ones for apps and network, the seven-day steps for folders. */
+/** Presets (design.md §9.5): the day steps from the brief, plus hours for apps and network. */
 private fun presets(type: LockType): List<Preset> {
   val hour = 3_600_000L
   val day = 24 * hour
-  val days = listOf(1L, 3L, 7L, 15L, 30L, 90L, 150L, 365L).map { d ->
-    Preset(if (d == 1L) R.string.duration_1d else R.string.duration_nd, d * day, d)
-  }
+  val days = listOf(7L, 15L, 30L, 90L, 150L, 365L).map { d -> Preset(R.string.duration_nd, d * day, d) }
   if (type == LockType.FOLDER) return days
   return listOf(
     Preset(R.string.duration_1h, hour),
@@ -202,23 +204,31 @@ fun DurationChooser(type: LockType, choice: DurationChoice, earliest: Long) {
   }
 }
 
-/** DatePicker + TimePicker in one dialog; the result is an absolute time. */
+/**
+ * Typed date and time in one dialog; the result is an absolute time. Input
+ * mode rather than a calendar: it fits a dialog without scrolling, and the
+ * field order follows the locale.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CustomTimeDialog(onDismiss: () -> Unit, onPicked: (Long) -> Unit) {
   val context = LocalContext.current
   val zone = ZoneId.systemDefault()
   val tomorrow = LocalDate.now(zone).plusDays(1)
-  val date = rememberDatePickerState(initialSelectedDateMillis = tomorrow.atStartOfDay(zone).toInstant().toEpochMilli())
+  // selectedDateMillis is always UTC midnight of the day, whatever the zone.
+  val date = rememberDatePickerState(
+    initialSelectedDateMillis = tomorrow.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+    initialDisplayMode = DisplayMode.Input,
+  )
   val time = rememberTimePickerState(initialHour = 9, initialMinute = 0, is24Hour = DateFormat.is24HourFormat(context))
 
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(stringResource(R.string.duration_custom)) },
     text = {
-      Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        DatePicker(state = date)
-        TimePicker(state = time)
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        DatePicker(state = date, showModeToggle = false, title = null)
+        TimeInput(state = time)
       }
     },
     confirmButton = {
@@ -250,9 +260,12 @@ private fun BackBar(title: String, onBack: () -> Unit) {
   )
 }
 
-/** Why Shizuku is needed, and what to do when it is not ready. */
+/**
+ * What to do when Shizuku is not ready: retry, allow, and how to start it.
+ * [message] repeats the reason; leave it out where the caller already shows it.
+ */
 @Composable
-internal fun ShizukuRequired(vm: MainViewModel, state: ShizukuState) {
+internal fun ShizukuRequired(vm: MainViewModel, state: ShizukuState, message: Boolean = true) {
   val context = LocalContext.current
   Card(
     colors = CardDefaults.cardColors(
@@ -261,14 +274,16 @@ internal fun ShizukuRequired(vm: MainViewModel, state: ShizukuState) {
     ),
   ) {
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text(
-        when (state) {
-          ShizukuState.NOT_INSTALLED -> stringResource(R.string.shizuku_not_installed)
-          ShizukuState.NOT_RUNNING -> stringResource(R.string.shizuku_not_running)
-          else -> stringResource(R.string.shizuku_no_permission)
-        },
-        style = MaterialTheme.typography.bodyMedium,
-      )
+      if (message) {
+        Text(
+          when (state) {
+            ShizukuState.NOT_INSTALLED -> stringResource(R.string.shizuku_not_installed)
+            ShizukuState.NOT_RUNNING -> stringResource(R.string.shizuku_not_running)
+            else -> stringResource(R.string.shizuku_no_permission)
+          },
+          style = MaterialTheme.typography.bodyMedium,
+        )
+      }
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = { vm.refreshShizuku() }) { Text(stringResource(R.string.retry)) }
         if (state == ShizukuState.NO_PERMISSION) {
@@ -324,17 +339,22 @@ fun AddAppScreen(vm: MainViewModel, onBack: () -> Unit, onNext: (List<AppInfo>) 
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
           items(filtered, key = { it.packageName }) { app ->
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            // The whole row toggles; the checkbox only shows the state.
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier.fillMaxWidth().toggleable(
+                value = app.packageName in selected,
+                role = Role.Checkbox,
+                onValueChange = { on -> if (on) selected.add(app.packageName) else selected.remove(app.packageName) },
+              ),
+            ) {
               AppIcon(vm, app.packageName)
               Spacer(Modifier.width(12.dp))
               Column(Modifier.weight(1f)) {
                 Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(app.packageName, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
               }
-              Checkbox(
-                checked = app.packageName in selected,
-                onCheckedChange = { on -> if (on) selected.add(app.packageName) else selected.remove(app.packageName) },
-              )
+              Checkbox(checked = app.packageName in selected, onCheckedChange = null)
             }
           }
         }

@@ -80,7 +80,7 @@
     <string name="encrypt_now">立即加密</string>
     <string name="countdown_days">%1$d 天 %2$d 小时 %3$d 分</string>
     <string name="countdown_hours">%1$d 小时 %2$d 分</string>
-    <string name="countdown_minutes">%1$d 分 %2$d 秒</string>
+    <string name="countdown_minutes">%1$d 分钟</string>
     <string name="file_one">1 个文件</string>
     <string name="file_many">%1$d 个文件</string>
     <string name="size_with_unit">%1$s %2$s</string>
@@ -121,7 +121,6 @@
     <string name="duration_3h">3 小时</string>
     <string name="duration_6h">6 小时</string>
     <string name="duration_12h">12 小时</string>
-    <string name="duration_1d">1 天</string>
     <string name="duration_nd">%1$d 天</string>
     <string name="duration_custom">自定义…</string>
     <string name="duration_in_past">请选择未来的时间</string>
