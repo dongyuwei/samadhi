@@ -89,6 +89,7 @@
     <string name="result_restored">目录已还原。</string>
     <string name="result_encrypted">已加密 %1$d 个文件。</string>
     <string name="result_with_failures">已完成 %1$d，未完成 %2$d。加密要求锁仍在生效，还原要求锁已到期。</string>
+    <string name="result_because">原因：%1$s</string>
     <string name="result_unlocked">已解锁。</string>
     <string name="result_network_restored">网络已恢复。</string>
     <string name="result_locked_apps">已锁定 %1$d 个应用。</string>

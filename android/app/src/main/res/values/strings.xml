@@ -89,6 +89,7 @@
     <string name="result_restored">Folder restored.</string>
     <string name="result_encrypted">%1$d files encrypted.</string>
     <string name="result_with_failures">Done: %1$d. Not done: %2$d. Encrypting needs the lock to be active; restoring needs it to have expired.</string>
+    <string name="result_because">Reason: %1$s</string>
     <string name="result_unlocked">Unlocked.</string>
     <string name="result_network_restored">Network restored.</string>
     <string name="result_locked_apps">%1$d apps locked.</string>

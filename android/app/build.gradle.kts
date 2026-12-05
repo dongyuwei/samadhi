@@ -25,6 +25,16 @@ android {
   }
 
   signingConfigs {
+    getByName("debug") {
+      // One fixed debug key, committed: builds from this repository — local or
+      // CI — all carry the same signature, so an update installs over the
+      // previous build. With an ephemeral key every release would force an
+      // uninstall, which loses the vault and with it locked folders' keys.
+      storeFile = rootProject.file("debug.keystore")
+      storePassword = "samadhi-debug"
+      keyAlias = "samadhi-debug"
+      keyPassword = "samadhi-debug"
+    }
     // Release signing from environment (CI decodes the keystore from repo
     // secrets); falls back to the debug key so the APK is always installable.
     create("release") {
@@ -41,6 +51,12 @@ android {
   }
 
   buildTypes {
+    debug {
+      // Its own package name, so a debug build installs next to a release one
+      // instead of fighting over the signature, and never touches its data.
+      applicationIdSuffix = ".debug"
+      versionNameSuffix = "-debug"
+    }
     release {
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

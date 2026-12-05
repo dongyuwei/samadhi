@@ -69,6 +69,7 @@ import io.github.dongyuwei.samadhi.ui.fileCount
 import io.github.dongyuwei.samadhi.ui.formatDateTime
 import io.github.dongyuwei.samadhi.ui.lockKindLabel
 import io.github.dongyuwei.samadhi.vault.SessionKeys
+import android.util.Log
 import io.github.dongyuwei.samadhi.vault.VaultMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -108,7 +109,7 @@ fun HomeScreen(vm: MainViewModel, onOpen: (Screen) -> Unit) {
           R.string.result_with_failures,
           outcome?.done ?: 0,
           (outcome?.failed ?: 0) + (outcome?.stillLocked ?: 0),
-        ),
+        ) + (outcome?.firstError?.let { " " + context.getString(R.string.result_because, it) } ?: ""),
       )
     }
     vm.rescanFolders()
@@ -203,23 +204,31 @@ fun HomeScreen(vm: MainViewModel, onOpen: (Screen) -> Unit) {
 /** Runs what the gate was opened for, then always ends the session. */
 private suspend fun withGate(vm: MainViewModel, lock: LockRecord, action: GateAction, keys: SessionKeys, show: (String) -> Unit) {
   try {
-    vm.assertUnlockable(lock)
     when (action) {
+      // Encrypting happens while the lock runs, which is exactly when
+      // unlocking is refused, so there is no deadline to check here;
+      // encryptNewFiles insists that the lock is still active.
       GateAction.ENCRYPT -> {
         vm.startEncrypt(lock, keys)
         show(string(vm, R.string.result_encrypting))
       }
-      GateAction.UNLOCK -> if (lock.type == LockType.FOLDER) {
-        vm.startDecrypt(lock, keys)
-        show(string(vm, R.string.result_restoring))
-      } else {
-        val message = if (lock.type == LockType.NETWORK) R.string.result_network_restored else R.string.result_unlocked
-        vm.unlockRecord(lock)
-          .onSuccess { show(string(vm, message)) }
-          .onFailure { show(errorText(vm.getApplication(), it)) }
+      // Nothing is unlocked, restored or released before the deadline.
+      GateAction.UNLOCK -> {
+        vm.assertUnlockable(lock)
+        if (lock.type == LockType.FOLDER) {
+          vm.startDecrypt(lock, keys)
+          show(string(vm, R.string.result_restoring))
+        } else {
+          val message = if (lock.type == LockType.NETWORK) R.string.result_network_restored else R.string.result_unlocked
+          vm.unlockRecord(lock)
+            .onSuccess { show(string(vm, message)) }
+            .onFailure { show(errorText(vm.getApplication(), it)) }
+        }
       }
     }
   } catch (e: Exception) {
+    // Logged as well as shown: a job that never starts leaves no other trace.
+    Log.e(TAG, "Could not run $action for ${lock.id}", e)
     show(errorText(vm.getApplication(), e))
   } finally {
     // The job keeps its own copy of the key; the session itself is over.
@@ -278,6 +287,7 @@ private fun ShizukuBanner(vm: MainViewModel, state: ShizukuState) {
 }
 
 private const val SHIZUKU_SETUP_URL = "https://shizuku.rikka.app/guide/setup/"
+private const val TAG = "SamadhiFolder"
 
 @Composable
 private fun EmptyState() {

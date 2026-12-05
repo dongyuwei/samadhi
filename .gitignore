@@ -13,3 +13,7 @@ android/.kotlin/
 # Local secrets
 *.keystore
 *.jks
+# except the committed debug key: it exists so builds share one signature
+!android/debug.keystore
+__pycache__/
+*.pyc

@@ -35,7 +35,11 @@ import subprocess
 import sys
 import time
 
-PKG = "io.github.dongyuwei.samadhi"
+PKG = "io.github.dongyuwei.samadhi.debug"  # debug builds install next to the release app
+BASE_PACKAGE = "io.github.dongyuwei.samadhi"  # the code's package: activities, the test-mode action
+ACTIVITY = f"{BASE_PACKAGE}.MainActivity"
+# How the node list names the app: the last segment of the package name as installed.
+APP = PKG.rsplit(".", 1)[-1]
 SHIZUKU_PKG = "moe.shizuku.privileged.api"
 FOLDER = "/sdcard/Download/SamadhiTest"
 PASSWORD = "testpass123"
@@ -315,9 +319,14 @@ class E2E:
         # hour to the minutes by itself after two digits, so a person types
         # hour and minutes in one go. The accessibility labels change with the
         # focus, so the hour box is found by what it contains, not by name.
-        ui.tap(self.time_field("hour"))
-        for digit in f"{local.hour:02d}{local.minute:02d}":
-            ui.press(digit)
+        # Typed as text: key events drop digits (12 becomes 02). A committed
+        # field stops being an EditText and shows as a TextView, which is what
+        # the checks below read back.
+        self.ui.tap(self.time_field("hour"))
+        self.ui.type(hour)
+        self.ui.type(minutes)
+        until(lambda: any(n.cls == "TextView" and n.text == hour and n.desc == f"{local.hour} hours" for n in self.ui.nodes()), 15, f"the hour to read {hour}")
+        until(lambda: any(n.cls == "TextView" and n.text == minutes and n.desc == f"{local.minute} minutes" for n in self.ui.nodes()), 15, f"the minutes to read {minutes}")
         ui.hide_keyboard()
         ui.tap_label("Confirm")
         shown = ui.wait("Unlocks at", fragment=True).text
@@ -327,28 +336,18 @@ class E2E:
         )
 
     def time_field(self, part):
-        """The hour or the minutes box of the time input; the hour is the left one."""
-        boxes = [
-            node
-            for node in self.ui.nodes()
-            if node.pkg == "samadhi" and node.cls in ("EditText", "RadioButton") and node.bounds[1] > 500
-        ]
-        # The date field is an EditText too; the two time boxes sit on the same row, below it.
-        row = max(box.bounds[1] for box in boxes)
-        boxes = sorted((box for box in boxes if box.bounds[1] == row), key=lambda box: box.bounds[0])
-        check(len(boxes) == 2, f"expected the hour and the minute box, found {boxes}")
-        return boxes[0] if part == "hour" else boxes[1]
+        """The hour or the minutes box of the time input; the hour is the left one.
 
-    def time_field(self, part):
-        """The hour or the minutes box of the time input; the hour is the left one."""
+        Only valid before the hour has been committed: then both are on screen.
+        """
         boxes = [
             node
             for node in self.ui.nodes()
-            if node.pkg == "samadhi" and node.cls in ("EditText", "RadioButton") and node.bounds[1] > 500
+            if node.pkg == APP and node.cls in ("EditText", "RadioButton") and node.bounds[1] > 500
         ]
-        # The date field is an EditText too; the two time boxes sit on the same row.
-        rows = sorted({box.bounds[1] for box in boxes})
-        row = rows[-1]
+        # The date field is an EditText too; the two time boxes sit together on
+        # the lowest row, and nothing else on that row is one of the two.
+        row = max(box.bounds[1] for box in boxes)
         boxes = sorted((box for box in boxes if box.bounds[1] == row), key=lambda box: box.bounds[0])
         check(len(boxes) == 2, f"expected the hour and the minute box, found {boxes}")
         return boxes[0] if part == "hour" else boxes[1]
@@ -411,7 +410,10 @@ class E2E:
         d.sh("svc power stayon true")
         # Password-only test mode. The receiver itself starts an app process that
         # runs with the old mode, so that process has to go before the next launch.
-        d.sh(f"am broadcast -a {PKG}.debug.TEST_MODE --es mode password_only -p {PKG}")
+        # The action is a constant in the code, so it keeps the base package name.
+        # Checked, not assumed: the app refuses a fingerprint it does not have.
+        reply = d.sh(f"am broadcast -a {BASE_PACKAGE}.debug.TEST_MODE --es mode password_only -p {PKG}")
+        check("password_test_mode=true" in reply, f"could not switch on test mode: {reply.strip().splitlines()[-1]}")
         time.sleep(1)
         d.sh(f"am force-stop {PKG}")
 
@@ -436,7 +438,7 @@ class E2E:
 
     def setup_wizard(self):
         d, ui = self.d, self.ui
-        d.sh(f"am start -n {PKG}/.MainActivity")
+        d.sh(f"am start -n {PKG}/{ACTIVITY}")
         ui.tap_label("Get started")
         ui.wait("Confirm password")
         ui.enter("Password", PASSWORD)
@@ -490,6 +492,25 @@ class E2E:
         ui.wait("SamadhiTest", fragment=True)
         check(not any(node.text == "Unlock" for node in ui.nodes()), "a lock can be unlocked before its deadline")
 
+    def encrypt_new_file(self):
+        """A file added while the lock runs is encrypted from the home screen, through the gate.
+
+        This is the path the first version got wrong: it refused to encrypt
+        because the lock had not expired, which is exactly when encrypting is
+        what the button is for.
+        """
+        d, ui = self.d, self.ui
+        name = "added-later.txt"
+        d.sh(f"printf 'added while locked\\n' > {FOLDER}/{name}")
+        self.hashes[name] = d.files()[name]
+        ui.wait("still not encrypted", fragment=True, timeout=30)
+        ui.tap_label("Encrypt now")
+        ui.wait("Continue")
+        self.gate(PASSWORD)
+        until(lambda: self.encrypted_containers() and len(self.encrypted_containers()) == len(self.hashes), 120, "the new file to be encrypted")
+        ui.wait(f"{len(self.hashes)} files encrypted.", fragment=True, timeout=60)
+        ui.gone("still not encrypted", fragment=True, timeout=30)
+
     def start_shizuku(self):
         d, ui = self.d, self.ui
         if not d.sh(f"pm path {SHIZUKU_PKG}", check=False):
@@ -500,7 +521,7 @@ class E2E:
         d.sh(f"nohup {starter} --apk={base} >/data/local/tmp/shizuku-starter.log 2>&1 &")
         until(lambda: d.sh("pidof shizuku_server", check=False), 40, "the Shizuku server to start")
 
-        d.sh(f"am start -n {PKG}/.MainActivity")
+        d.sh(f"am start -n {PKG}/{ACTIVITY}")
         self.home()
         ui.tap_label("Settings")
         ui.wait("Shizuku", timeout=10)
@@ -560,7 +581,7 @@ class E2E:
         still_locked()
         # Not even a cold start of the app changes that.
         d.sh(f"am force-stop {PKG}")
-        d.sh(f"am start -n {PKG}/.MainActivity")
+        d.sh(f"am start -n {PKG}/{ACTIVITY}")
         self.home()
         time.sleep(5)
         still_locked()
@@ -621,6 +642,7 @@ def main():
         ("prepare the device", e2e.prepare),
         ("setup wizard", e2e.setup_wizard),
         ("folder lock", e2e.folder_lock),
+        ("encrypt a file added later", e2e.encrypt_new_file),
     ]
     if not args.skip_shizuku:
         scenarios += [("Shizuku", e2e.start_shizuku), ("app lock", e2e.app_lock), ("network lock", e2e.network_lock)]

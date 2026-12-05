@@ -2,6 +2,7 @@ package io.github.dongyuwei.samadhi.folder
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import io.github.dongyuwei.samadhi.crypto.Crypto
 import io.github.dongyuwei.samadhi.crypto.EncryptMeta
 import io.github.dongyuwei.samadhi.crypto.FileCrypto
@@ -37,9 +38,19 @@ data class FolderProgress(
   val failed: Int = 0,
 )
 
-/** How a folder job ended. */
+/** How a folder job ended. [firstError] is the first failure, in words a person can act on. */
 data class JobOutcome(val done: Int, val failed: Int, val stillLocked: Int, val firstError: String?) {
   val clean: Boolean get() = failed == 0 && stillLocked == 0
+}
+
+/** A failure in words, followed by its root cause when that says more. */
+internal fun describe(e: Throwable): String {
+  var root: Throwable = e
+  while (root.cause != null && root.cause !== root) root = root.cause!!
+  val message = e.message ?: e.javaClass.simpleName
+  val deeper = root.message
+  return if (root === e || deeper == null || message.contains(deeper)) message
+  else "$message ($deeper)"
 }
 
 /**
@@ -57,6 +68,10 @@ class FolderCoordinator(
   private val jobMutex = Mutex()
 
   private fun store(lock: LockRecord): SafDocumentStore = SafDocumentStore(context, Uri.parse(lock.treeUri!!))
+
+  private companion object {
+    const val TAG = "SamadhiFolder"
+  }
 
   /** Blocking: SAF queries go over binder. Call off the main thread. */
   fun scan(treeUri: Uri): Result<FolderScan> = guarded { scan(SafDocumentStore(context, treeUri)) }
@@ -114,7 +129,7 @@ class FolderCoordinator(
       run.report()
       for (doc in plain) {
         val meta = EncryptMeta("", doc.size, lock.id, lock.lockedUntil, vaultId)
-        run.attempt(doc.size) { engine.encryptFile(store, doc, meta) }
+        run.attempt(doc.size, doc.name) { engine.encryptFile(store, doc, meta) }
       }
     }
     savePhase(lock, if (outcome.clean) FolderJobState.Phase.DONE else FolderJobState.Phase.FAILED, outcome)
@@ -139,12 +154,12 @@ class FolderCoordinator(
       run.bytesTotal = containers.sumOf { it.size }
       run.report()
       for (doc in containers) {
-        val info = run.attempting(doc.size) { engine.readHeader(store, doc, vaultId) } ?: continue
+        val info = run.attempting(doc.size, doc.name) { engine.readHeader(store, doc, vaultId) } ?: continue
         if (now < info.lockedUntil) {
           // The file itself still says it is locked; the record is not the only word.
           run.locked(doc.size)
         } else {
-          run.attempt(doc.size) { engine.decryptFile(store, doc, info) }
+          run.attempt(doc.size, doc.name) { engine.decryptFile(store, doc, info) }
         }
       }
     }
@@ -169,12 +184,14 @@ class FolderCoordinator(
     fun report() = onProgress(FolderProgress(lock.id, decrypting, done, total, bytesDone, bytesTotal, failed))
 
     /** Runs one file and returns its result, or null when it failed. A failure never stops the job. */
-    inline fun <T> attempting(bytes: Long, action: () -> T): T? {
+    inline fun <T> attempting(bytes: Long, what: String = "", action: () -> T): T? {
       val result = try {
         action()
       } catch (e: Exception) {
         failed++
-        if (firstError == null) firstError = e.message ?: e.javaClass.simpleName
+        // Kept in full: without the cause, a failure on a real device is a guess.
+        Log.e(TAG, "Could not handle $what in ${lock.id}", e)
+        if (firstError == null) firstError = describe(e)
         null
       }
       if (result != null) done++
@@ -183,8 +200,8 @@ class FolderCoordinator(
       return result
     }
 
-    inline fun attempt(bytes: Long, action: () -> Unit) {
-      attempting(bytes, action)
+    inline fun attempt(bytes: Long, what: String = "", action: () -> Unit) {
+      attempting(bytes, what, action)
     }
 
     /** A container whose own deadline has not passed yet. */

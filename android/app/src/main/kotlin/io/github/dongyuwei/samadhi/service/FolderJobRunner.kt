@@ -117,6 +117,7 @@ object FolderJobRunner {
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
+        android.util.Log.e("SamadhiFolder", "Folder job for $lockId stopped", e)
         events.tryEmit(JobEvent(lockId, decrypting, null, e))
       } finally {
         state.value = state.value - lockId
