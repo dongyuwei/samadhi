@@ -68,7 +68,11 @@ class PrivilegedClient(private val context: Context) {
   /** Ask Shizuku to show its permission dialog; the result arrives via the listener above. */
   fun requestPermission(requestCode: Int) {
     if (Shizuku.isPreV11()) return
-    Shizuku.requestPermission(requestCode)
+    try {
+      Shizuku.requestPermission(requestCode)
+    } catch (e: IllegalStateException) {
+      // The binder is still being handed over; the next refresh offers the button again.
+    }
   }
 
   private fun onBinder(alive: Boolean) {
@@ -78,7 +82,7 @@ class PrivilegedClient(private val context: Context) {
 
   private fun bindIfNeeded() {
     if (service != null || binding || !Shizuku.pingBinder()) return
-    if (Shizuku.checkSelfPermission() != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+    if (!permissionGranted()) return
     binding = true
     try {
       Shizuku.bindUserService(args, connection)
@@ -97,10 +101,21 @@ class PrivilegedClient(private val context: Context) {
     val next = when {
       !isManagerInstalled() -> ShizukuState.NOT_INSTALLED
       !Shizuku.pingBinder() -> ShizukuState.NOT_RUNNING
-      Shizuku.checkSelfPermission() != android.content.pm.PackageManager.PERMISSION_GRANTED -> ShizukuState.NO_PERMISSION
+      !permissionGranted() -> ShizukuState.NO_PERMISSION
       else -> ShizukuState.READY
     }
     stateFlow.value = next
+  }
+
+  /**
+   * Whether Shizuku lets this app use it. Its API throws while the binder is
+   * still being handed over on another thread (Shizuku.pingBinder is already
+   * true then, and this runs during Application.onCreate), which is "not yet".
+   */
+  private fun permissionGranted(): Boolean = try {
+    Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED
+  } catch (e: IllegalStateException) {
+    false
   }
 
   /** The Shizuku manager app, by its published package name. */

@@ -23,8 +23,17 @@ class VaultManager(
 
   fun exists(): Boolean = store.exists()
 
+  /**
+   * A vault may only be opened by the kind of key that sealed it: one made
+   * in password-only test mode (debug builds, design.md §5.6) cannot be
+   * opened with the fingerprint key, or the other way round.
+   */
   @Synchronized
-  fun load(): VaultFile = store.load()
+  fun load(): VaultFile {
+    val vault = store.load()
+    if (vault.mode != biometrics.mode) throw CryptoException("Vault was created for a different unlock method")
+    return vault
+  }
 
   // ---- setup -----------------------------------------------------------------
 
@@ -68,13 +77,14 @@ class VaultManager(
     return Setup(file, shareA, shareB, masterKey, recoveryKey)
   }
 
-  /** Seals the fingerprint share with the authorised [cipher] and installs the vault. */
+  /** Seals the fingerprint share with the authorised [cipher]. Nothing is stored yet. */
   @Synchronized
-  fun bindAndInstall(setup: Setup, cipher: Cipher): VaultFile {
-    val file = bindShare(setup.file, setup.shareA, setup.shareB, setup.masterKey, cipher)
-    store.save(file)
-    return file
-  }
+  fun bind(setup: Setup, cipher: Cipher): VaultFile =
+    bindShare(setup.file, setup.shareA, setup.shareB, setup.masterKey, cipher)
+
+  /** Stores a bound vault. This is the moment the vault starts to exist. */
+  @Synchronized
+  fun install(file: VaultFile) = store.save(file)
 
   // ---- unlock ----------------------------------------------------------------
 
@@ -86,8 +96,6 @@ class VaultManager(
   /** Derives the password key and opens the password share; throws [WrongPasswordException]. */
   fun verifyPassword(password: CharArray): PasswordTicket {
     val vault = load()
-    // A vault made with the fingerprint cannot be opened by the test key, or the other way round.
-    if (vault.mode != biometrics.mode) throw CryptoException("Vault was created for a different unlock method")
     val passwordKey = VaultKeys.passwordKey(password, vault.kdf)
     try {
       return PasswordTicket(passwordKey, vault.pw.open(passwordKey))

@@ -12,13 +12,7 @@ class Prefs(context: Context) {
     get() = BuildConfig.DEBUG && prefs.getBoolean(KEY_TEST_MODE, false)
     set(value) = prefs.edit().putBoolean(KEY_TEST_MODE, value).apply()
 
-  /** The user confirmed writing down the recovery key. */
-  var recoveryKeyAcknowledged: Boolean
-    get() = prefs.getBoolean(KEY_RECOVERY_ACK, false)
-    set(value) = prefs.edit().putBoolean(KEY_RECOVERY_ACK, value).apply()
-
   private companion object {
     const val KEY_TEST_MODE = "password_test_mode"
-    const val KEY_RECOVERY_ACK = "recovery_key_acknowledged"
   }
 }

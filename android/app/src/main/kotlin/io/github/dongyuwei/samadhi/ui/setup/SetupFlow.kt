@@ -45,6 +45,7 @@ import io.github.dongyuwei.samadhi.ui.errorText
 import io.github.dongyuwei.samadhi.ui.rememberBiometricAuth
 import io.github.dongyuwei.samadhi.ui.wasDismissed
 import io.github.dongyuwei.samadhi.vault.RecoveryKey
+import io.github.dongyuwei.samadhi.vault.VaultFile
 import io.github.dongyuwei.samadhi.vault.VaultManager
 import kotlinx.coroutines.launch
 
@@ -53,42 +54,54 @@ private enum class Step { WELCOME, PASSWORD, FINGERPRINT, RECOVERY }
 private const val MIN_PASSWORD_LENGTH = 6
 
 /**
- * First-run wizard (design.md §11): password, fingerprint, recovery key. The
- * vault only exists once the fingerprint share has been sealed, and the wizard
- * does not finish before the recovery key has been shown.
+ * First-run wizard (design.md §11): password, fingerprint, recovery key. It is
+ * all-or-nothing: the vault is only stored, and the app only opens, once the
+ * user has confirmed writing down the recovery key. Until then everything
+ * lives in memory, so a killed process simply means starting over.
  */
 @Composable
-fun SetupFlow(vm: MainViewModel, onDone: () -> Unit) {
+fun SetupFlow(vm: MainViewModel) {
   var step by remember { mutableStateOf(Step.WELCOME) }
-  // Plaintext secrets for the vault being created; only alive while the wizard runs.
-  var pending by remember { mutableStateOf<VaultManager.Setup?>(null) }
+  // Plaintext secrets of the vault being created; alive only until the fingerprint share is sealed.
+  var setup by remember { mutableStateOf<VaultManager.Setup?>(null) }
+  var sealed by remember { mutableStateOf<VaultFile?>(null) }
   var recoveryText by remember { mutableStateOf<String?>(null) }
+  var installError by remember { mutableStateOf<String?>(null) }
+  val scope = rememberCoroutineScope()
+  val context = LocalContext.current
 
   DisposableEffect(Unit) {
     onDispose {
-      pending?.let { it.shareA.wipe(); it.shareB.wipe(); it.masterKey.wipe(); it.recoveryKey.wipe() }
+      setup?.let { it.shareA.wipe(); it.shareB.wipe(); it.masterKey.wipe(); it.recoveryKey.wipe() }
     }
   }
 
   when (step) {
     Step.WELCOME -> Welcome { step = Step.PASSWORD }
-    Step.PASSWORD -> PasswordStep(vm) { setup ->
-      recoveryText = RecoveryKey.format(setup.recoveryKey)
-      setup.recoveryKey.wipe()
-      pending = setup
+    Step.PASSWORD -> PasswordStep(vm) { prepared ->
+      recoveryText = RecoveryKey.format(prepared.recoveryKey)
+      prepared.recoveryKey.wipe()
+      setup = prepared
       step = Step.FINGERPRINT
     }
     Step.FINGERPRINT -> FingerprintStep(
       vm,
-      setup = checkNotNull(pending),
-      onBound = { pending = null; step = Step.RECOVERY },
+      setup = checkNotNull(setup),
+      onBound = {
+        sealed = it
+        setup = null
+        step = Step.RECOVERY
+      },
     )
     Step.RECOVERY -> RecoveryStep(
       recoveryText = checkNotNull(recoveryText),
+      error = installError,
       onSaved = {
-        vm.markRecoveryKeySaved()
-        recoveryText = null
-        onDone()
+        val file = checkNotNull(sealed)
+        scope.launch {
+          // On success the vault exists and the main screen replaces this wizard.
+          vm.installVault(file).onFailure { installError = errorText(context, it) }
+        }
       },
     )
   }
@@ -191,7 +204,7 @@ private fun PasswordStep(vm: MainViewModel, onNext: (VaultManager.Setup) -> Unit
 }
 
 @Composable
-private fun FingerprintStep(vm: MainViewModel, setup: VaultManager.Setup, onBound: () -> Unit) {
+private fun FingerprintStep(vm: MainViewModel, setup: VaultManager.Setup, onBound: (VaultFile) -> Unit) {
   val context = LocalContext.current
   val authenticate = rememberBiometricAuth()
   val needsFingerprint = vm.needsFingerprint()
@@ -202,8 +215,8 @@ private fun FingerprintStep(vm: MainViewModel, setup: VaultManager.Setup, onBoun
 
   fun bind(cipher: javax.crypto.Cipher) {
     scope.launch {
-      vm.bindAndInstall(setup, cipher)
-        .onSuccess { onBound() }
+      vm.bindVault(setup, cipher)
+        .onSuccess { onBound(it) }
         .onFailure { working = false; error = errorText(context, it) }
     }
   }
@@ -255,14 +268,18 @@ private fun FingerprintStep(vm: MainViewModel, setup: VaultManager.Setup, onBoun
         enabled = !working && (!needsFingerprint || available),
         modifier = Modifier.fillMaxWidth(),
       ) {
-        if (working) CircularProgressIndicator(Modifier.height(18.dp), strokeWidth = 2.dp) else Text(stringResource(R.string.setup_bind_fingerprint))
+        if (working) {
+          CircularProgressIndicator(Modifier.height(18.dp), strokeWidth = 2.dp)
+        } else {
+          Text(stringResource(if (needsFingerprint) R.string.setup_bind_fingerprint else R.string.continue_label))
+        }
       }
     },
   )
 }
 
 @Composable
-private fun RecoveryStep(recoveryText: String, onSaved: () -> Unit) {
+private fun RecoveryStep(recoveryText: String, error: String?, onSaved: () -> Unit) {
   val clipboard = LocalClipboardManager.current
   val copied = stringResource(R.string.copied)
   val context = LocalContext.current
@@ -275,7 +292,8 @@ private fun RecoveryStep(recoveryText: String, onSaved: () -> Unit) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
           SelectionContainer {
             Text(
-              recoveryText.chunked(4).joinToString("  "),
+              // Already grouped as XXXX-XXXX-…; show the groups wider apart.
+              recoveryText.replace('-', ' '),
               style = MaterialTheme.typography.titleMedium,
               fontFamily = FontFamily.Monospace,
             )
@@ -291,6 +309,7 @@ private fun RecoveryStep(recoveryText: String, onSaved: () -> Unit) {
           }
         }
       }
+      if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     },
     actions = {
       Button(onClick = onSaved, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.setup_recovery_saved)) }

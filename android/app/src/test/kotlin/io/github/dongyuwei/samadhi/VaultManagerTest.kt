@@ -38,7 +38,7 @@ class VaultManagerTest {
 
   private fun create(): VaultManager.Setup {
     val setup = manager.prepareSetup(password)
-    manager.bindAndInstall(setup, keys.encryptCipher())
+    manager.install(manager.bind(setup, keys.encryptCipher()))
     return setup
   }
 
@@ -58,6 +58,32 @@ class VaultManagerTest {
     val second = unlock()
     assertArrayEquals(first.masterKey, second.masterKey)
     assertArrayEquals(setup.masterKey, first.masterKey)
+  }
+
+  @Test
+  fun theVaultOnlyExistsOnceInstalled() {
+    assertFalse(manager.exists())
+
+    val bound = manager.bind(manager.prepareSetup(password), keys.encryptCipher())
+    assertFalse(manager.exists())
+
+    manager.install(bound)
+    assertTrue(manager.exists())
+    assertEquals(bound.vaultId, manager.load().vaultId)
+  }
+
+  @Test
+  fun aVaultIsOnlyOpenedByTheKindOfKeyThatSealedIt() {
+    manager.install(manager.bind(manager.prepareSetup(password), keys.encryptCipher()))
+    val other = VaultManager(VaultStore(File(dir, "vault.json")), object : io.github.dongyuwei.samadhi.vault.BiometricKeyProvider by keys {
+      override val mode = VaultMode.BIOMETRIC
+    })
+
+    val error = assertThrows(CryptoException::class.java) { other.verifyPassword(password) }
+    assertTrue(error.message!!.contains("different unlock method"))
+    assertThrows(CryptoException::class.java) {
+      other.recover("anything".toCharArray(), RecoveryKey.format(RecoveryKey.generate()))
+    }
   }
 
   @Test

@@ -14,11 +14,11 @@ import io.github.dongyuwei.samadhi.locks.LockRecord
 import io.github.dongyuwei.samadhi.locks.LockStoreFile
 import io.github.dongyuwei.samadhi.locks.LockType
 import io.github.dongyuwei.samadhi.service.FolderJobRunner
-import io.github.dongyuwei.samadhi.service.WatchdogService
 import io.github.dongyuwei.samadhi.shizuku.ShizukuState
 import io.github.dongyuwei.samadhi.time.TrustedTime
 import io.github.dongyuwei.samadhi.vault.RecoveryKey
 import io.github.dongyuwei.samadhi.vault.SessionKeys
+import io.github.dongyuwei.samadhi.vault.VaultFile
 import io.github.dongyuwei.samadhi.vault.VaultManager
 import javax.crypto.Cipher
 import kotlinx.coroutines.CancellationException
@@ -27,7 +27,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -57,14 +60,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   /** For each active folder lock: how many files are still plaintext (plus staging leftovers). */
   val folderScans = MutableStateFlow<Map<String, Int>>(emptyMap())
 
-  /** Trusted time, refreshed once a second while a screen is looking at it. */
+  /**
+   * Trusted time while a screen is looking at it. It does not tick every
+   * second: nothing on screen changes that often. It wakes on the next full
+   * minute (countdowns count minutes) and at the moment the next lock
+   * expires, so "Expired" appears right on time and nothing else redraws.
+   */
   val ticking: StateFlow<Long> =
     flow {
       while (true) {
-        emit(c.time.now())
-        delay(1_000)
+        val now = c.time.now()
+        emit(now)
+        val nextMinute = (now / 60_000 + 1) * 60_000
+        val nextExpiry = c.lockManager.locks().filter { it.lockedUntil > now }.minOfOrNull { it.lockedUntil }
+        delay(listOfNotNull(nextMinute, nextExpiry).min() - now + 50)
       }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), c.time.now())
+
+  init {
+    // Whenever Shizuku becomes usable (started, allowed, back after a
+    // restart), line the app locks up with it again.
+    viewModelScope.launch {
+      c.privileged.state
+        .map { it == ShizukuState.READY }
+        .distinctUntilChanged()
+        .filter { it }
+        .collect { reconcileSoon() }
+    }
+  }
+
+  private var lastReconcile = 0L
+  private var lastNetworkTime = 0L
 
   fun now(): Long = ticking.value
   fun time(): TrustedTime = c.time
@@ -82,10 +108,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun needsFingerprint(): Boolean = c.vault.needsPrompt
 
-  suspend fun bindAndInstall(setup: VaultManager.Setup, cipher: Cipher): Result<Unit> = busy {
+  suspend fun bindVault(setup: VaultManager.Setup, cipher: Cipher): Result<VaultFile> = busy {
     try {
-      c.vault.bindAndInstall(setup, cipher)
-      vaultReady.value = true
+      c.vault.bind(setup, cipher)
     } finally {
       // Whatever happened, the plaintext shares in the pending setup are no longer needed.
       setup.shareA.wipe()
@@ -93,6 +118,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       setup.masterKey.wipe()
       setup.recoveryKey.wipe()
     }
+  }
+
+  /** The user has written the recovery key down: now, and only now, the vault becomes real. */
+  suspend fun installVault(file: VaultFile): Result<Unit> = busy {
+    c.vault.install(file)
+    vaultReady.value = true
   }
 
   // ---- gate ----------------------------------------------------------------------
@@ -117,9 +148,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   // ---- network lock ------------------------------------------------------------------
 
   suspend fun lockNetwork(lockedUntil: Long): Result<LockRecord> = busy {
-    val record = c.networkLocker.lock(lockedUntil).getOrThrow()
-    WatchdogService.start(getApplication())
-    record
+    // Recording the lock tells the watchdog (see AppContainer).
+    c.networkLocker.lock(lockedUntil).getOrThrow()
   }
 
   // ---- folder locks --------------------------------------------------------------------
@@ -192,10 +222,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     withContext(Dispatchers.IO) { c.lockManager.extend(lock.id, newLockedUntil) }
   }
 
-  fun refreshShizuku() {
-    c.privileged.refresh()
-    viewModelScope.launch { reconcileAppLocks() }
+  /** Cheap: asks Shizuku whether it is usable right now; the state flow tells the screens. */
+  fun refreshShizuku() = c.privileged.refresh()
+
+  /**
+   * The app is back in the foreground: line the world up with the lock
+   * records and, once in a while, check the true time (design.md §7.3, §9.2).
+   * Rate-limited, because this also runs when the user only switched apps.
+   */
+  fun onForeground() {
+    refreshShizuku()
+    val now = c.time.now()
+    if (now - lastReconcile >= RECHECK_EVERY_MS) reconcileSoon()
+    if (now - lastNetworkTime >= RECHECK_EVERY_MS) {
+      lastNetworkTime = now
+      viewModelScope.launch { checkNetworkTime() }
+    }
     rescanFolders()
+  }
+
+  private fun reconcileSoon() {
+    lastReconcile = c.time.now()
+    viewModelScope.launch { reconcileAppLocks() }
+  }
+
+  /** Only while a lock is running, and it can only ever make a lock last longer. */
+  private suspend fun checkNetworkTime() {
+    if (c.lockManager.locks().none { it.lockedUntil > c.time.now() }) return
+    c.networkTime.fetch()?.let { c.time.applyNetworkSample(it.earliest) }
   }
 
   fun requestShizukuPermission(code: Int) = c.privileged.requestPermission(code)
@@ -247,13 +301,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun markRecoveryKeySaved() {
-    c.prefs.recoveryKeyAcknowledged = true
-  }
-
   // ---- housekeeping ---------------------------------------------------------------------------------
 
   /** Runs [block] with [busy] set and turns anything thrown into a failed Result. */
+  private companion object {
+    const val RECHECK_EVERY_MS = 60_000L
+  }
+
   private suspend fun <T> busy(block: suspend () -> T): Result<T> {
     busy.value = true
     try {

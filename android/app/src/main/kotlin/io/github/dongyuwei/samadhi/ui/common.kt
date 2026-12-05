@@ -1,6 +1,7 @@
 package io.github.dongyuwei.samadhi.ui
 
 import android.content.Context
+import android.content.ContextWrapper
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Column
@@ -50,7 +51,7 @@ import io.github.dongyuwei.samadhi.vault.SessionKeys
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
+import java.text.SimpleDateFormat
 import java.util.Locale
 import javax.crypto.Cipher
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,24 +79,40 @@ fun errorText(context: Context, e: Throwable): String = when (e) {
     ?: context.getString(R.string.error_generic)
 }
 
-private val dateTimeFormat: DateTimeFormatter =
-  DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+/**
+ * Medium date and short time the way this device shows them. Built from the
+ * system's own patterns because Java's localized formats follow the locale
+ * and ignore the 12/24-hour setting.
+ */
+private fun dateTimeFormat(context: Context): DateTimeFormatter {
+  val date = (android.text.format.DateFormat.getDateFormat(context) as SimpleDateFormat).toPattern()
+  val time = (android.text.format.DateFormat.getTimeFormat(context) as SimpleDateFormat).toPattern()
+  return DateTimeFormatter.ofPattern("$date $time", Locale.getDefault())
+}
 
-fun formatDateTime(epochMillis: Long): String =
-  dateTimeFormat.format(Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()))
+/** For callbacks and coroutines; composables should call [formatDateTime]. */
+fun formatDateTime(context: Context, epochMillis: Long): String =
+  dateTimeFormat(context).format(Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()))
 
-/** "2d 3h 04m", "3h 04m" or "04m 59s" for a duration that is still running. */
+@Composable
+fun formatDateTime(epochMillis: Long): String {
+  val context = LocalContext.current
+  val format = remember(context) { dateTimeFormat(context) }
+  return format.format(Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()))
+}
+
+/** "2d 3h 04m", "3h 04m" or "4m" for a duration that is still running; never shorter than "1m". */
 @Composable
 fun countdown(remainingMs: Long): String {
   val totalMinutes = remainingMs / 60_000
   val days = totalMinutes / (24 * 60)
   val hours = totalMinutes % (24 * 60) / 60
   val minutes = totalMinutes % 60
-  val seconds = remainingMs % 60_000 / 1_000
   return when {
     days > 0 -> stringResource(R.string.countdown_days, days, hours, minutes)
     hours > 0 -> stringResource(R.string.countdown_hours, hours, minutes)
-    else -> stringResource(R.string.countdown_minutes, minutes, seconds)
+    // Rounded up, so the last minute reads "1m" right up to the deadline.
+    else -> stringResource(R.string.countdown_minutes, (remainingMs + 59_999) / 60_000)
   }
 }
 
@@ -116,6 +133,19 @@ fun byteSize(bytes: Long): String {
   return if (unit == 0) "$bytes B" else {
     val text = String.format(Locale.getDefault(), if (value >= 100) "%.0f" else "%.2f", value)
     stringResource(R.string.size_with_unit, text, units[unit])
+  }
+}
+
+/**
+ * The activity behind whatever context composition was handed. Inside a
+ * dialog or a bottom sheet that context is a themed wrapper around the
+ * activity, not the activity itself.
+ */
+fun Context.findActivity(): FragmentActivity? {
+  var context: Context = this
+  while (true) {
+    if (context is FragmentActivity) return context
+    context = (context as? ContextWrapper)?.baseContext ?: return null
   }
 }
 
@@ -140,7 +170,7 @@ fun wasDismissed(failure: Throwable?): Boolean {
  */
 @Composable
 fun rememberBiometricAuth(): (Cipher, (Result<Cipher>) -> Unit) -> Unit {
-  val activity = LocalContext.current as FragmentActivity
+  val activity = checkNotNull(LocalContext.current.findActivity()) { "The biometric prompt needs the activity" }
   val title = stringResource(R.string.biometric_title)
   val subtitle = stringResource(R.string.biometric_subtitle)
   val cancel = stringResource(R.string.cancel)
@@ -332,7 +362,7 @@ private fun GateContent(vm: MainViewModel, onUnlocked: (SessionKeys) -> Unit) {
         }
         is UnlockGate.PasswordResult.Throttled -> {
           working = false
-          error = context.getString(R.string.error_throttled, formatDateTime(result.retryAt))
+          error = context.getString(R.string.error_throttled, formatDateTime(context, result.retryAt))
         }
         UnlockGate.PasswordResult.Unavailable -> {
           working = false

@@ -42,7 +42,7 @@ class UnlockGateTest {
       time,
     )
     vault = VaultManager(VaultStore(File(dir, "vault.json")), keys)
-    vault.bindAndInstall(vault.prepareSetup(password), keys.encryptCipher())
+    vault.install(vault.bind(vault.prepareSetup(password), keys.encryptCipher()))
     gate = UnlockGate(vault, lockManager, time)
   }
 
@@ -139,7 +139,7 @@ class UnlockGateTest {
     vault.wipe()
     assertEquals(UnlockGate.PasswordResult.Unavailable, gate.submitPassword(password))
 
-    vault.bindAndInstall(vault.prepareSetup(password), keys.encryptCipher())
+    vault.install(vault.bind(vault.prepareSetup(password), keys.encryptCipher()))
     File(dir, "locks.json").writeText("garbage")
     lockManager.store.reload()
     assertEquals(UnlockGate.PasswordResult.Unavailable, gate.submitPassword(password))

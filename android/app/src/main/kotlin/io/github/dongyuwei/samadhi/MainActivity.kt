@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -32,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.dongyuwei.samadhi.ui.AppRoot
 import io.github.dongyuwei.samadhi.ui.LocalBusyFlow
@@ -40,7 +40,8 @@ import io.github.dongyuwei.samadhi.ui.setup.SetupFlow
 import io.github.dongyuwei.samadhi.ui.settings.ResetVaultDialog
 import io.github.dongyuwei.samadhi.ui.theme.SamadhiTheme
 
-class MainActivity : ComponentActivity() {
+// FragmentActivity, not ComponentActivity: BiometricPrompt needs a FragmentManager.
+class MainActivity : FragmentActivity() {
   private val vm: MainViewModel by viewModels()
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,6 +52,12 @@ class MainActivity : ComponentActivity() {
         CompositionLocalProvider(LocalBusyFlow provides vm.busy) { Root(vm) }
       }
     }
+  }
+
+  override fun onStart() {
+    super.onStart()
+    // Back on screen: re-check the world (design.md §7.3, §9.2).
+    vm.onForeground()
   }
 
   override fun onStop() {
@@ -69,7 +76,7 @@ private fun Root(vm: MainViewModel) {
   when {
     // Fail closed: with untrustworthy lock data the only way out is a full reset.
     tampered -> TamperedScreen(vm)
-    !vaultReady -> SetupFlow(vm, onDone = { vm.vaultReady.value = true })
+    !vaultReady -> SetupFlow(vm)
     else -> AppRoot(vm)
   }
 }
