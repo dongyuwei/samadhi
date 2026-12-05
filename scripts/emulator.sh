@@ -14,10 +14,14 @@ PORT="${PORT:-5580}"
 NAME=samadhi_test
 API="${API:-36}"
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
-TOOLS="$SDK/cmdline-tools/latest/bin"
 EMU="$SDK/emulator/emulator"
 ADB="$SDK/platform-tools/adb"
 SERIAL="emulator-$PORT"
+
+# sdkmanager is on PATH on some systems and under cmdline-tools on others.
+SDKMANAGER="$(command -v sdkmanager || true)"
+[ -n "$SDKMANAGER" ] || SDKMANAGER="$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -1 || true)"
+AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
 
 case "$(uname -m)" in
   arm64 | aarch64) ABI=arm64-v8a ;;
@@ -36,10 +40,10 @@ if [ "$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d
 fi
 
 if ! "$EMU" -list-avds | grep -qx "$NAME"; then
-  [ -x "$TOOLS/sdkmanager" ] || { echo "Missing $TOOLS/sdkmanager: install \"cmdline-tools;latest\" with Android Studio." >&2; exit 1; }
-  yes | "$TOOLS/sdkmanager" --licenses > /dev/null 2>&1 || true
-  "$TOOLS/sdkmanager" --install "$IMAGE" "platform-tools" > /dev/null
-  echo no | "$TOOLS/avdmanager" create avd --name "$NAME" --package "$IMAGE" --device pixel_6
+  [ -x "$SDKMANAGER" ] || { echo "sdkmanager not found: install Android Studio's command-line tools, or set ANDROID_HOME." >&2; exit 1; }
+  yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+  "$SDKMANAGER" --install "$IMAGE" "platform-tools" "emulator" > /dev/null
+  echo no | "$AVDMANAGER" create avd --name "$NAME" --package "$IMAGE" --device pixel_6
 fi
 
 # The log goes to /tmp so that a failed boot can still be read afterwards.
